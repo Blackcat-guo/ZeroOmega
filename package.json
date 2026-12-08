@@ -5,23 +5,25 @@
   "description": "ZeroOmega 二创：站点代理白名单（Firefox）",
   "scripts": {
     "build": "node build/build.js",
+    "verify": "node build/validate.js",
     "test": "mocha --require coffee-script/register --require test/_setup.cjs test/*.coffee"
   },
   "devDependencies": {
-    "coffee-script": "1.12.7",
     "browserify": "17.0.0",
+    "chai": "^4.5.0",
+    "coffee-script": "1.12.7",
     "coffeeify": "1.1.0",
-    "mocha": "^10.4.0",
-    "chai": "^4.5.0"
+    "jsdom": "^24.1.3",
+    "mocha": "^10.4.0"
   },
   "dependencies": {
     "bluebird": "^2.3.2",
+    "heap": "^0.2.6",
+    "ip-address": "^4.0.0",
     "jsondiffpatch": "^0.1.8",
     "limiter": "^1.0.5",
-    "ip-address": "^4.0.0",
     "tldjs": "^1.5.2",
     "uglify-js": "^2.4.15",
-    "heap": "^0.2.6",
     "xhr": "^1.16.0"
   }
 }

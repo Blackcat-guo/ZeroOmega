@@ -59,22 +59,23 @@
 - [x] 提交（commit 1ec2f34）。
 
 ### Task 5：自包含 UI（弹窗 + 选项页）
-- [ ] 写 `ui/popup.html` + `ui/popup.js`：当前标签站点展示、为该站点选择代理（profile 下拉）、勾选覆盖子域名/子路径、本站点已存条目列表与删除。
-- [ ] 写 `ui/options.html` + `ui/options.js`：站点代理白名单增删改、选代理、勾选覆盖范围。
-- [ ] UI 通过 `chrome.runtime.sendMessage` 调后台、`chrome.storage.local` 读配置；i18n 用中文。
-- [ ] 提交。
+- [x] 写 `ui/popup.html` + `ui/popup.js`：当前标签站点展示、为该站点选择代理（profile 下拉）、勾选覆盖子域名/子路径、本站点已存条目列表与删除。
+- [x] 写 `ui/options.html` + `ui/options.js`：站点代理白名单增删改、选代理、勾选覆盖范围（编辑走新增的 `updateSiteProxyRule`）。
+- [x] UI 通过 `chrome.runtime.sendMessage` 调后台；读取走 `getSiteProxyRules`/`getSiteProxyProfiles`，不直连 storage。
+- [x] jsdom UI 测试（`test/ui_pages.coffee`）覆盖弹窗增删、非 http(s) 提示、选项页增改删；提交。
 
 ### Task 6：后台消息与存储变更接线
-- [ ] 后台（`src/omega-target-chromium-extension/src/coffee/background.coffee` 或模块）增加消息处理：`getSiteProxyRules`、`addSiteProxyRule`、`removeSiteProxyRule`、`getProfiles`、`getCurrentSite`。
-- [ ] `chrome.storage.onChanged` 监听 `siteProxyRules` 变化 → 重新 `applyProfile`。
-- [ ] 运行 `npm run build` 确认通过。
-- [ ] 提交。
+- [x] 复用 `background.coffee:458` 的通用消息分发：Options 新增的 `getSiteProxyRules`、`addSiteProxyRule`、`removeSiteProxyRule`、`updateSiteProxyRule`、`getSiteProxyProfiles` 自动暴露给 UI；当前站点由弹窗 `tabs.query` 获取。
+- [x] 规则变更由 `_setOptions` 原地更新共享的 options 对象，Firefox `onRequest` 立即读取新规则，无需重新 `applyProfile`（集成测试固化）。
+- [x] 运行 `npm run build` 与 `npm test` 通过（43 passing）。
+- [x] 提交。
 
 ### Task 7：构建、校验与交付
-- [ ] 全量 `npm run build` + `npm test` 通过。
-- [ ] 校验 `dist/manifest.json`（Firefox MV3、权限、gecko id）；打包 `dist/` 为 zip。
-- [ ] 交付 `dist/` 可加载目录 + 打包文件，说明真机验收步骤（Firefox 临时加载 → 为站点选代理 → 验证站点/子域名/子路径分流）。
-- [ ] 提交。
+- [x] 全量 `npm run build` + `npm test` 通过（43 passing）。
+- [x] 校验 `dist/manifest.json`（MV3、权限、gecko id）与页面/本地化引用：`npm run verify` 69 项检查通过。
+- [x] 打包 `dist/` → `release/zeroomega-siteproxy-firefox-3.5.2.zip`（manifest.json 位于压缩包根）。
+- [x] 交付可加载目录 `dist/` 与 zip；真机验收步骤见 README（Firefox 临时加载 → 为站点选代理 → 验证站点/子域名/子路径分流）。
+- [x] 提交。
 
 ## Review Focus
 - **子域名匹配边界**：`example.com` 不应误匹配 `notexample.com`；`*.example.com` 应含 `a.example.com` 与 `example.com` 本身。

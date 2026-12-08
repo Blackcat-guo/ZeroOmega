@@ -1011,6 +1011,30 @@ class Options
     rules.slice()
 
   ###*
+  # Return the profiles selectable as site proxy targets.
+  # Built-in profiles come first, then custom profiles, each sorted by name.
+  # @returns {Array.<{name: String, profileType: String, builtin: Boolean}>}
+  ###
+  getSiteProxyProfiles: ->
+    profiles = []
+    seen = {}
+    OmegaPac.Profiles.each @_options, (key, profile) ->
+      return unless profile?.name
+      return if seen[profile.name]
+      seen[profile.name] = true
+      profiles.push
+        name: profile.name
+        profileType: profile.profileType
+        builtin: !!OmegaPac.Profiles.builtinProfiles[key]
+    profiles.sort (a, b) ->
+      return -1 if a.builtin and not b.builtin
+      return 1 if b.builtin and not a.builtin
+      return -1 if a.name < b.name
+      return 1 if a.name > b.name
+      0
+    profiles
+
+  ###*
   # Add a site proxy whitelist rule.
   # @param {{}} rule The rule to add:
   #   {site, coverSubdomain, paths, profileName, id?}.
@@ -1040,6 +1064,28 @@ class Options
     return Promise.resolve(false) if targetIndex < 0
     rules.splice(targetIndex, 1)
     @_setOptions({'siteProxyRules': rules}).then => true
+
+
+  ###*
+  # Replace the site proxy whitelist rule with the given id.
+  # @param {String} id The id of the rule to update.
+  # @param {{}} rule The new rule data (site, coverSubdomain, paths, profileName).
+  # @returns {Promise<{}>} The normalized rule once persisted.
+  ###
+  updateSiteProxyRule: (id, rule) ->
+    @log.method('Options#updateSiteProxyRule', this, arguments)
+    rules = @getSiteProxyRules()
+    index = -1
+    for item, i in rules
+      if item.id == id
+        index = i
+        break
+    return Promise.reject(new Error('siteProxyRule not found!')) if index < 0
+    payload = Object.assign({}, rule, {id: id})
+    normalized = @_normalizeSiteProxyRule(payload)
+    return Promise.reject(normalized.error) if normalized.error
+    rules[index] = normalized.rule
+    @_setOptions({'siteProxyRules': rules}).then => normalized.rule
 
   ###*
   # Query the first site proxy whitelist rule matching a request.

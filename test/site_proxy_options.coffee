@@ -24,6 +24,23 @@ describe 'Options#siteProxyRules', ->
       got.push({id: 'x'})
       expect(opts.getSiteProxyRules()).to.have.length 1
 
+  describe 'getSiteProxyProfiles', ->
+    it '内置 profile 排在自定义 profile 之前，自定义按名称排序', ->
+      opts = newOptions({'+zeta': {name: 'zeta', profileType: 'FixedProfile'}, '+abc': {name: 'abc', profileType: 'FixedProfile'}})
+      names = opts.getSiteProxyProfiles().map (p) -> p.name
+      expect(names).to.include 'direct'
+      expect(names).to.include 'system'
+      expect(names.indexOf('direct')).to.be.below names.indexOf('abc')
+      expect(names.indexOf('abc')).to.be.below names.indexOf('zeta')
+
+    it '自定义 profile 标记 builtin=false，内置标记 builtin=true', ->
+      opts = newOptions({'+proxy': {name: 'proxy', profileType: 'FixedProfile'}})
+      byName = {}
+      byName[p.name] = p for p in opts.getSiteProxyProfiles()
+      expect(byName['proxy'].builtin).to.equal false
+      expect(byName['proxy'].profileType).to.equal 'FixedProfile'
+      expect(byName['direct'].builtin).to.equal true
+
   describe 'addSiteProxyRule', ->
     it '插入规则、生成 id，并写入 storage', ->
       opts = newOptions({'+proxy': {name: 'proxy', profileType: 'FixedProfile'}, siteProxyRules: []})
@@ -73,6 +90,41 @@ describe 'Options#siteProxyRules', ->
       return opts.removeSiteProxyRule('nope').then (removed) ->
         expect(removed).to.equal false
         expect(opts.getSiteProxyRules()).to.have.length 1
+
+
+  describe 'updateSiteProxyRule', ->
+    it '按 id 原位替换（保留 id 与顺序）并持久化', ->
+      opts = newOptions({
+        '+proxy': {name: 'proxy', profileType: 'FixedProfile'}
+        '+other': {name: 'other', profileType: 'FixedProfile'}
+        siteProxyRules: [
+          {id: 'a', site: 'example.com', coverSubdomain: false, paths: [], profileName: 'proxy'}
+          {id: 'b', site: 'other.com', coverSubdomain: false, paths: [], profileName: 'proxy'}
+        ]
+      })
+      return opts.updateSiteProxyRule('a', {site: 'Example.COM.', coverSubdomain: true, paths: ['/News/*'], profileName: 'other'}).then (rule) ->
+        expect(rule.id).to.equal 'a'
+        expect(rule.site).to.equal 'example.com'
+        expect(rule.coverSubdomain).to.equal true
+        expect(rule.paths).to.deep.equal ['/news/*']
+        expect(opts.getSiteProxyRules()[0].profileName).to.equal 'other'
+        expect(opts.getSiteProxyRules()[1].id).to.equal 'b'
+
+    it '未知 id 时 reject 且不改动', ->
+      opts = newOptions({siteProxyRules: [{id: 'a', site: 'example.com', profileName: 'proxy'}]})
+      return opts.updateSiteProxyRule('nope', {site: 'x.com', profileName: 'proxy'}).then ->
+        throw new Error 'should reject'
+      .catch (err) ->
+        expect(err.message).to.match /not found/
+        expect(opts.getSiteProxyRules()).to.have.length 1
+
+    it '代理不存在时 reject 且保留旧规则', ->
+      opts = newOptions({siteProxyRules: [{id: 'a', site: 'example.com', coverSubdomain: false, paths: [], profileName: 'direct'}]})
+      return opts.updateSiteProxyRule('a', {site: 'example.com', coverSubdomain: true, paths: [], profileName: 'missing'}).then ->
+        throw new Error 'should reject'
+      .catch (err) ->
+        expect(err).to.be.an.instanceof Options.ProfileNotExistError
+        expect(opts.getSiteProxyRules()[0].profileName).to.equal 'direct'
 
   describe 'querySiteProxyRule', ->
     req = (host, path='/') -> {host, scheme: 'https', url: 'https://' + host + path, path}

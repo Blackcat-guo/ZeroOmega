@@ -45,6 +45,23 @@ describe 'proxy_impl_firefox 站点代理白名单分流', ->
       expect(result).to.deep.equal({type: 'direct'})
     )
 
+  it '规则变更后无需重新 applyProfile 即可生效（Options 与实现共享同一 options 对象）', ->
+    Options = require '../src/omega-target/src/options'
+    Storage = require '../src/omega-target/src/storage'
+    Log = require '../src/omega-target/src/log'
+    opts = new Options(new Storage(), new Storage(), Log)
+    opts._options = {siteProxyRules: []}
+    impl._options = opts.getAll()
+    impl._profile = fixedProfile
+    return requestListener({url: 'http://example.com/news/a'}).then((result) ->
+      expect(result).to.deep.equal([{type: 'http', host: '1.2.3.4', port: 8080}])
+    ).then ->
+      opts.addSiteProxyRule({site: 'example.com', coverSubdomain: true, paths: [], profileName: 'direct'})
+    .then ->
+      requestListener({url: 'http://example.com/news/a'})
+    .then (result) ->
+      expect(result).to.deep.equal({type: 'direct'})
+
   it '未命中白名单时走默认 profile 链', ->
     impl._options = {siteProxyRules: []}
     impl._profile = fixedProfile

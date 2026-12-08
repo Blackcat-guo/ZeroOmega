@@ -1,1 +1,164 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>站点代理设置</title></head><body><div id="app">站点代理设置（构建中）</div><script src="options.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>站点代理白名单 · ZeroOmega</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #1f2328;
+    --muted: #6e7781;
+    --line: #d8dee4;
+    --accent: #0b6bcb;
+    --accent-fg: #ffffff;
+    --panel: #f6f8fa;
+    --danger: #c62828;
+    --ok: #1a7f37;
+    --chip: #eaf2fd;
+    --chip-fg: #0b4f9c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1218;
+      --fg: #e6edf3;
+      --muted: #9aa4b2;
+      --line: #2a3038;
+      --accent: #4c9aff;
+      --accent-fg: #0b1220;
+      --panel: #161b22;
+      --danger: #ff7b72;
+      --ok: #3fb950;
+      --chip: #16263d;
+      --chip-fg: #9ecbff;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .page { max-width: 880px; margin: 0 auto; padding: 28px 20px 40px; }
+  .page-head { display: flex; align-items: flex-start; gap: 16px; justify-content: space-between; margin-bottom: 18px; }
+  .page-head h1 { margin: 0; font-size: 21px; letter-spacing: .2px; }
+  .page-head p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
+  .chip { background: var(--chip); color: var(--chip-fg); border-radius: 999px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px;
+    margin-bottom: 18px;
+  }
+  .card h2 { margin: 0 0 14px; font-size: 14px; font-weight: 650; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
+  .field { display: block; font-size: 12px; color: var(--muted); }
+  .field > span { display: block; margin-bottom: 4px; }
+  input[type="text"], select, textarea {
+    width: 100%;
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+  }
+  textarea { resize: vertical; min-height: 38px; }
+  input:focus, select:focus, textarea:focus, button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .option-row { display: flex; align-items: center; gap: 9px; margin: 14px 0 0; }
+  .option-row label { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+  .option-row input { accent-color: var(--accent); }
+  .actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  button {
+    font: inherit;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--fg);
+    padding: 7px 13px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+  button.danger { color: var(--danger); }
+  button.small { padding: 3px 9px; font-size: 12px; }
+  .msg { font-size: 12px; }
+  .msg.ok { color: var(--ok); }
+  .msg.err { color: var(--danger); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.site { font-weight: 600; overflow-wrap: anywhere; }
+  td.paths code { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  td.actions { white-space: nowrap; }
+  td.actions button + button { margin-left: 6px; }
+  .badge { display: inline-block; margin-left: 6px; background: var(--chip); color: var(--chip-fg); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 500; vertical-align: 1px; }
+  .empty { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .footnote { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+  @media (max-width: 620px) {
+    .page { padding: 20px 14px 32px; }
+    .grid { grid-template-columns: 1fr; }
+    .page-head { flex-direction: column; gap: 8px; }
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <h1>站点代理白名单</h1>
+        <p>为指定站点及其子链接选择代理。白名单优先级高于 SwitchProfile 规则与默认代理。</p>
+      </div>
+      <span id="count" class="chip">0 条规则</span>
+    </header>
+
+    <section class="card">
+      <h2 id="form-title">添加规则</h2>
+      <form id="rule-form" novalidate>
+        <div class="grid">
+          <label class="field" for="site"><span>站点</span>
+            <input id="site" type="text" autocomplete="off" spellcheck="false" placeholder="example.com">
+          </label>
+          <label class="field" for="profile"><span>目标代理</span>
+            <select id="profile"></select>
+          </label>
+        </div>
+        <div class="option-row">
+          <label><input type="checkbox" id="cover-subdomain"><span>覆盖子域名 <code>*.example.com</code></span></label>
+        </div>
+        <label class="field" for="paths" style="margin-top: 14px;"><span>子路径（可选，多个用换行或逗号分隔）</span>
+          <textarea id="paths" rows="2" spellcheck="false" placeholder="/news/*&#10;/docs/*"></textarea>
+        </label>
+        <div class="actions">
+          <button id="save" class="primary" type="submit">添加规则</button>
+          <button id="cancel" type="button" hidden>取消编辑</button>
+          <span id="form-msg" class="msg" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>全部规则</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>站点</th><th>覆盖范围</th><th>子路径</th><th>代理</th><th>操作</th></tr>
+          </thead>
+          <tbody id="rule-rows"></tbody>
+        </table>
+      </div>
+      <p id="empty" class="empty" hidden>还没有规则。在上方填写站点并选择代理即可添加。</p>
+      <p class="footnote">规则保存在浏览器本地存储中，仅对 http / https 请求生效。</p>
+    </section>
+  </div>
+  <script src="options.js"></script>
+</body>
+</html>

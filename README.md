@@ -1,0 +1,76 @@
+# ZeroOmega 站点代理版（Firefox 二创）
+
+在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的 Firefox 扩展：为指定网站及其子链接单独选择代理。
+
+## 功能
+
+- **站点代理白名单**：在弹窗里为当前站点选择代理，一条规则即可覆盖该站点。
+- **子链接覆盖**：
+  - 勾选「覆盖子域名」：规则对 `*.example.com` 生效（含 `example.com` 本身）。
+  - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
+- **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 默认代理。命中白名单的请求不会被其他规则覆盖。
+- **管理页**：选项页可添加、编辑、删除规则，查看全部站点代理配置。
+- **深浅色界面**：弹窗与选项页自动跟随系统主题。
+
+## 环境要求
+
+- Firefox 112+（Manifest V3，`browser.proxy`）。
+- 构建需要 Node.js 18+ 与 npm。
+
+## 构建与测试
+
+```bash
+npm install
+npm run build     # 编译 CoffeeScript、打包三个 bundle、生成 dist/
+npm test          # mocha：匹配引擎、Options API、后台分流、UI（jsdom）
+npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bundle API
+```
+
+依赖库已放在 `vendor/zero-dependencies/`（moment、csso、iframeResizer 等），构建不需要联网。
+
+## 在 Firefox 中加载
+
+1. 打开 `about:debugging#/runtime/this-firefox`。
+2. 点击「临时载入附加组件」。
+3. 选择本仓库的 `dist/manifest.json`。
+
+正式分发需要在 AMO 签名或用 `web-ext sign` 生成已签名包；本仓库的 `release/` 只提供未签名 zip。
+
+## 使用
+
+1. 打开要单独走代理的网站，点击工具栏中的扩展图标。
+2. 在「为当前站点指定代理」中选择目标代理（例如某个 FixedProfile，或 `direct` 表示直连）。
+3. 按需勾选「包含子域名」、填写子路径，点击「添加站点代理」。
+4. 选项页（弹窗底部「管理全部站点代理」）可以编辑或删除规则。
+
+匹配示例：
+
+| 规则 | 命中 |
+| --- | --- |
+| `example.com`，不勾子域名，无子路径 | `https://example.com/` 的全部路径 |
+| `example.com`，勾选子域名 | `example.com` 与 `a.b.example.com` |
+| `example.com`，子路径 `/news/*` | `example.com/news/a/b`，不匹配 `/newsx` |
+| 勾选子域名 + 子路径 `/docs/*` | `a.example.com/docs/x`，不匹配 `a.example.com/blog` |
+
+## 目录
+
+- `src/`：上游 CoffeeScript 源码（omega-pac / omega-target / omega-target-chromium-extension 等）。
+- `ui/`：替换上游 Angular 链路的自包含弹窗页与选项页。
+- `build/`：构建脚本（`build.js`）、PO 转 messages.json（`locales.js`）、产物校验（`validate.js`）。
+- `vendor/zero-dependencies/`：构建所需的第三方库副本。
+- `test/`：mocha 单元/集成测试与 jsdom UI 测试。
+- `dist/`：构建产物（已加载目录）。
+
+## 与上游的关系
+
+- 上游项目：https://github.com/zero-peak/ZeroOmega
+- 本项目保留上游源码结构、构建方式与 GPL-3.0 许可；新增/修改的部分包括：
+  - `OmegaPac.SiteProxy` 匹配引擎。
+  - `siteProxyRules` 持久化与 CRUD API（schemaVersion 3）。
+  - Firefox `proxy.onRequest` 白名单优先分流。
+  - 自包含弹窗/选项页与 PO→messages.json 本地化转换。
+  - jsdom UI 测试、构建校验与可复现的构建依赖。
+
+## 许可
+
+上游 ZeroOmega 采用 GPL-3.0。本二创同样以 GPL-3.0 发布，见 `LICENSE`。

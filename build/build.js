@@ -5,7 +5,8 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
 const DIST = path.join(ROOT, 'dist');
-const ZD = '/tmp/zd'; // zero-dependencies 库（构建前由外部拉取）
+const ZD = process.env.ZERO_DEPENDENCIES || path.join(ROOT, 'vendor/zero-dependencies');
+const { buildLocales } = require('./locales');
 
 function rmrf(p){ if(fs.existsSync(p)) fs.rmSync(p, {recursive:true, force:true}); }
 function mkdirp(p){ fs.mkdirSync(p, {recursive:true}); }
@@ -81,8 +82,9 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     // ---------- 6. 图标 ----------
     copyDir(path.join(ROOT,'src/omega-web-icons'), path.join(DIST,'img/icons'));
 
-    // ---------- 7. _locales ----------
-    copyDir(path.join(SRC,'omega-locales'), path.join(DIST,'_locales'));
+    // ---------- 7. _locales（PO -> messages.json） ----------
+    const localeReport = buildLocales(path.join(SRC,'omega-locales'), path.join(DIST,'_locales'));
+    console.log('locales', localeReport.join(' '));
 
     // ---------- 8. UI ----------
     copyFile(path.join(ROOT,'ui/popup.html'), path.join(DIST,'popup/index.html'));

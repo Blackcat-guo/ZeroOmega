@@ -1,1 +1,152 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>站点代理</title></head><body><div id="app">站点代理白名单（构建中）</div><script src="js/popup.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>站点代理</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #1f2328;
+    --muted: #6e7781;
+    --line: #d8dee4;
+    --accent: #0b6bcb;
+    --accent-fg: #ffffff;
+    --panel: #f6f8fa;
+    --danger: #c62828;
+    --ok: #1a7f37;
+    --chip: #eaf2fd;
+    --chip-fg: #0b4f9c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1218;
+      --fg: #e6edf3;
+      --muted: #9aa4b2;
+      --line: #2a3038;
+      --accent: #4c9aff;
+      --accent-fg: #0b1220;
+      --panel: #161b22;
+      --danger: #ff7b72;
+      --ok: #3fb950;
+      --chip: #16263d;
+      --chip-fg: #9ecbff;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    width: 368px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  header { padding: 14px 16px 11px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: .2px; }
+  header p { margin: 3px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  header .host { color: var(--fg); font-weight: 600; }
+  header .path { color: var(--muted); }
+  main { padding: 12px 16px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .card-head { font-weight: 600; margin-bottom: 10px; }
+  .field { display: block; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
+  .field > span { display: block; margin-bottom: 3px; }
+  select, input[type="text"] {
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+  }
+  select:focus, input[type="text"]:focus, button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .option { display: flex; align-items: center; gap: 7px; margin: 2px 0 10px; font-size: 12px; }
+  .option input { margin: 0; accent-color: var(--accent); }
+  .option code { font-size: 11px; color: var(--muted); }
+  .hint { margin: 0 0 10px; color: var(--muted); font-size: 11px; }
+  button {
+    font: inherit;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--fg);
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary {
+    width: 100%;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+    padding: 7px 12px;
+  }
+  button.link {
+    border: 0;
+    background: none;
+    color: var(--accent);
+    padding: 0;
+    font-size: 12px;
+  }
+  button.danger { color: var(--danger); }
+  button.small { padding: 2px 7px; font-size: 11px; }
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 14px 1px 6px; }
+  .section-head h2 { margin: 0; font-size: 12px; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 11px; }
+  .rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .rule { border: 1px solid var(--line); border-radius: 8px; padding: 8px 9px; background: var(--bg); }
+  .rule-head { display: flex; align-items: center; gap: 6px; }
+  .rule-head strong { font-size: 12px; overflow-wrap: anywhere; }
+  .rule-head button { margin-left: auto; }
+  .rule-meta { color: var(--muted); font-size: 11px; margin-top: 2px; overflow-wrap: anywhere; }
+  .chip { background: var(--chip); color: var(--chip-fg); border-radius: 999px; padding: 1px 7px; font-size: 10px; white-space: nowrap; }
+  .empty { margin: 0; padding: 10px 2px; }
+  .notice { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); }
+  .toast { margin: 10px 0 0; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; }
+  .toast.ok { border-color: var(--ok); color: var(--ok); }
+  .toast.err { border-color: var(--danger); color: var(--danger); }
+  footer { padding: 10px 16px 13px; border-top: 1px solid var(--line); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>站点代理</h1>
+    <p><span id="site-host" class="host">读取中…</span><span id="site-path" class="path"></span></p>
+  </header>
+  <main>
+    <section id="unsupported" class="notice" hidden>当前页面不支持站点代理，仅对 http / https 网站生效。</section>
+    <section id="workspace" hidden>
+      <div class="card">
+        <div class="card-head">为当前站点指定代理</div>
+        <label class="field" for="profile"><span>代理</span>
+          <select id="profile"></select>
+        </label>
+        <label class="option"><input type="checkbox" id="cover-subdomain"><span>包含子域名 <code id="subdomain-hint">*.example.com</code></span></label>
+        <label class="field" for="paths"><span>子路径（可选）</span>
+          <input id="paths" type="text" autocomplete="off" spellcheck="false" placeholder="/news/*, /docs/*">
+        </label>
+        <p class="hint">留空表示站点全部路径；多个路径用逗号分隔，<code>*</code> 匹配任意段。</p>
+        <button id="add" class="primary" type="button">添加站点代理</button>
+      </div>
+      <div class="section-head"><h2>本站点规则</h2><span id="count" class="muted"></span></div>
+      <ul id="rules" class="rules"></ul>
+      <p id="empty" class="empty muted">还没有针对本站点配置代理。</p>
+      <p id="toast" class="toast" hidden></p>
+    </section>
+  </main>
+  <footer><button id="open-options" class="link" type="button">管理全部站点代理 →</button></footer>
+  <script src="js/popup.js"></script>
+</body>
+</html>

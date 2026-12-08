@@ -48,7 +48,7 @@
   "host_permissions": ["<all_urls>"],
   "browser_specific_settings": {
     "gecko": {
-      "id": "suziwen1@gmail.com",
+      "id": "zeroomega-siteproxy@example.org",
       "strict_min_version": "112.0"
     }
   }
