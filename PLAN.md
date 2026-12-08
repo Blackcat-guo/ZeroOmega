@@ -50,11 +50,12 @@
 - [x] 改 `src/omega-target/src/default_options.coffee`：加 `siteProxyRules: []`、`schemaVersion: 3`。
 - [x] 改 `src/omega-target/src/options.coffee`：实现 CRUD + 迁移；`querySiteProxyRule` 基于 `OmegaPac.SiteProxy.match`（`applyProfile` 重算留待 Task4 分流时接入）。
 - [x] 运行测试确认通过（31 passing）。
-- [ ] 提交。
+- [x] 提交（本地建仓 `zeroomega-fork`，commit a1ce2d2，不配远端）。
 
 ### Task 4：集成进 Firefox 分流路径
-- [ ] 改 `src/omega-target-chromium-extension/src/module/proxy/proxy_impl_firefox.coffee` `onRequest`：先查 `OmegaPac.SiteProxy.match(siteProxyRules, request)`，命中则以其 profile 为起点走现有 profile 链，未命中走原逻辑。
-- [ ] 运行 `npm run build` 确认编译/打包通过。
+- [x] 改 `src/omega-target-chromium-extension/src/module/proxy/proxy_impl_firefox.coffee` `onRequest`：先查 `OmegaPac.SiteProxy.match(siteProxyRules, request)`，命中则以其 profile 为起点走现有 profile 链，未命中走原逻辑。
+- [x] 新增 `test/proxy_impl_firefox.coffee` 集成测试（命中覆盖默认、未命中走默认链、命中不存在 profile 回退）。
+- [x] 运行 `npm run build` 确认编译/打包通过（`npm test` 34 passing）。
 - [ ] 提交。
 
 ### Task 5：自包含 UI（弹窗 + 选项页）

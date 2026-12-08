@@ -5,11 +5,15 @@ const path = require('path');
 const Module = require('module');
 
 const PAC_ENTRY = path.resolve(__dirname, '../src/omega-pac/index.coffee');
+const TARGET_ENTRY = path.resolve(__dirname, '../src/omega-target/index.coffee');
 const origResolve = Module._resolveFilename;
 
 Module._resolveFilename = function (request, parent, isMain, options) {
   if (request === 'omega-pac') {
     return PAC_ENTRY;
+  }
+  if (request === 'omega-target') {
+    return TARGET_ENTRY;
   }
   return origResolve.apply(this, arguments);
 };

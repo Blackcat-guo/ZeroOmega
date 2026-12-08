@@ -65,7 +65,12 @@ class FirefoxProxyImpl extends ProxyImpl
     # The browser only recognizes native promises return values, not Bluebird.
     return NativePromise.resolve(@_optionsReady.then(=>
       request = OmegaPac.Conditions.requestFromUrl(requestDetails.url)
-      profile = @_profile
+      # 站点代理白名单优先级最高：命中则以其 profile 为分流起点。
+      whitelistProfileName = @_options?.querySiteProxyRule?(request)
+      profile = if whitelistProfileName
+        OmegaPac.Profiles.byName(whitelistProfileName, @_options) ? @_profile
+      else
+        @_profile
       while profile
         result = OmegaPac.Profiles.match(profile, request)
         if not result
