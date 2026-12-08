@@ -41,7 +41,7 @@ npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bund
 2. 点击「临时载入附加组件」。
 3. 选择本仓库的 `dist/manifest.json`。
 
-正式分发需要在 AMO 签名或用 `web-ext sign` 生成已签名包；本仓库的 `release/` 只提供未签名 zip。
+正式分发需要在 AMO 签名或用 `web-ext sign` 生成已签名包；本仓库的 [Releases](https://github.com/Blackcat-guo/ZeroOmega/releases) 只提供未签名 zip。
 
 ### Firefox for Android
 
