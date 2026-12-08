@@ -137,3 +137,91 @@ describe 'UI 页面（jsdom）', ->
         waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 0), '表格未清空')
       .then ->
         dom.window.close()
+
+  describe '实用功能', ->
+    it '全局开关可关闭并恢复', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('site-proxy-enabled').checked), '开关未回填')
+      .then ->
+        box = doc.getElementById('site-proxy-enabled')
+        box.checked = false
+        box.dispatchEvent(new dom.window.Event('change', {bubbles: true}))
+        waitFor((-> opts.getSiteProxyEnabled() == false), '开关未关闭')
+      .then ->
+        expect(doc.getElementById('enabled-msg').textContent).to.contain '已关闭'
+        box = doc.getElementById('site-proxy-enabled')
+        box.checked = true
+        box.dispatchEvent(new dom.window.Event('change', {bubbles: true}))
+        waitFor((-> opts.getSiteProxyEnabled() == true), '开关未恢复')
+      .then ->
+        dom.window.close()
+
+    it '搜索过滤规则并更新计数', ->
+      opts = makeOptions()
+      opts._options.siteProxyRules = [
+        {id: 'r1', site: 'docs.example.com', coverSubdomain: true, paths: ['/docs/*'], profileName: 'proxy'}
+        {id: 'r2', site: 'news.example.com', coverSubdomain: false, paths: [], profileName: 'proxy'}
+      ]
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 2), '初始规则未渲染')
+      .then ->
+        search = doc.getElementById('search')
+        search.value = 'news'
+        search.dispatchEvent(new dom.window.Event('input', {bubbles: true}))
+        waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 1), '搜索未过滤')
+      .then ->
+        expect(doc.getElementById('count').textContent).to.contain '1 / 2'
+        search = doc.getElementById('search')
+        search.value = ''
+        search.dispatchEvent(new dom.window.Event('input', {bubbles: true}))
+        waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 2), '清空搜索未恢复')
+      .then ->
+        dom.window.close()
+
+    it '导出 JSON 并导入有效规则', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      .then ->
+        doc.getElementById('site').value = 'example.com'
+        doc.getElementById('paths').value = '/docs/*'
+        doc.getElementById('cover-subdomain').checked = true
+        doc.getElementById('profile').value = 'proxy'
+        doc.getElementById('rule-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
+        waitFor((-> opts.getSiteProxyRules().length == 1), '规则未添加')
+      .then ->
+        waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 1), '规则未渲染')
+      .then ->
+        click(dom, doc.getElementById('export-rules'))
+        exported = JSON.parse(doc.getElementById('backup').value)
+        expect(exported.length).to.equal 1
+        expect(exported[0].site).to.equal 'example.com'
+        doc.getElementById('backup').value = JSON.stringify([
+          {site: 'news.example.com', coverSubdomain: false, paths: ['/news/*'], profileName: 'proxy'}
+          {site: '', profileName: 'proxy'}
+        ])
+        click(dom, doc.getElementById('import-rules'))
+        waitFor((-> opts.getSiteProxyRules().length == 2), '导入未生效')
+      .then ->
+        expect(doc.getElementById('backup-msg').textContent).to.contain '新增 1'
+        dom.window.close()
+
+    it '添加 v2rayNG HTTP 预设代理', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      .then ->
+        click(dom, doc.getElementById('preset-http'))
+        waitFor((-> doc.getElementById('profile').value == 'v2rayNG HTTP'), '预设未选中')
+      .then ->
+        profile = opts._options['+v2rayNG HTTP']
+        expect(profile.profileType).to.equal 'FixedProfile'
+        expect(profile.fallbackProxy.port).to.equal 10809
+        expect(profile.fallbackProxy.host).to.equal '127.0.0.1'
+        dom.window.close()
+

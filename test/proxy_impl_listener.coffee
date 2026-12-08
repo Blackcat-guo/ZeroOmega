@@ -56,6 +56,19 @@ describe 'proxy_impl_listener 站点代理白名单分流（Android 路径）', 
       expect(result).to.deep.equal({type: 'direct'})
     )
 
+  it '总开关关闭时忽略白名单，恢复后立即生效', ->
+    impl._options =
+      siteProxyEnabled: false
+      siteProxyRules: [{site: 'example.com', coverSubdomain: true, paths: [], profileName: 'direct'}]
+    impl._profile = fixedProfile
+    return requestListener({url: 'http://example.com/news/a'}).then((result) ->
+      expect(result).to.deep.equal([{type: 'http', host: '1.2.3.4', port: 8080}])
+    ).then ->
+      impl._options.siteProxyEnabled = true
+      requestListener({url: 'http://example.com/news/a'})
+    .then (result) ->
+      expect(result).to.deep.equal({type: 'direct'})
+
   it '未命中白名单时走默认 profile 链', ->
     impl._options =
       siteProxyRules: [{site: 'other.com', coverSubdomain: true, paths: [], profileName: 'direct'}]

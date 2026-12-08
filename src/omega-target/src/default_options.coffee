@@ -1,6 +1,7 @@
 module.exports = ->
   schemaVersion: 3
   siteProxyRules: []
+  siteProxyEnabled: true
   "-enableQuickSwitch": false
   "-refreshOnProfileChange": true
   "-startupProfileName": ""

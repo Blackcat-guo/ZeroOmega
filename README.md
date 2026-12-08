@@ -10,6 +10,10 @@
   - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
 - **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 默认代理。命中白名单的请求不会被其他规则覆盖。
 - **管理页**：选项页可添加、编辑、删除规则，查看全部站点代理配置。
+- **白名单总开关**：选项页可一键停用全部站点代理规则，所有请求回到默认代理链。
+- **规则搜索**：按站点、代理或子路径即时过滤规则表。
+- **导入 / 导出**：规则可导出为 JSON 备份，也可粘贴 JSON 批量导入；重复与无效项自动跳过。
+- **v2rayNG 预设**：一键添加指向本机 `127.0.0.1:10809`（HTTP）或 `127.0.0.1:10808`（SOCKS5）的 FixedProfile。
 - **深浅色界面**：弹窗与选项页自动跟随系统主题。
 
 ## 环境要求
@@ -59,6 +63,17 @@ npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bund
 | `example.com`，子路径 `/news/*` | `example.com/news/a/b`，不匹配 `/newsx` |
 | 勾选子域名 + 子路径 `/docs/*` | `a.example.com/docs/x`，不匹配 `a.example.com/blog` |
 
+## 配合 v2rayNG（Android）
+
+扩展只决定「哪些站点走哪个代理」，v2rayNG 负责代理链路本身，两者通过本机端口衔接：
+
+1. 在 v2rayNG 中确认本地监听端口已开启（默认 SOCKS5 `10808`、HTTP `10809`），并让内核保持运行。
+2. 打开扩展选项页，点「添加 v2rayNG HTTP」或「添加 v2rayNG SOCKS5」，生成指向 `127.0.0.1` 的 FixedProfile。
+3. 为需要代理的站点添加规则，目标代理选刚生成的预设；其余站点保持 `direct` 或默认代理。
+4. 如果 v2rayNG 以 VPN 方式接管了 Firefox 的全部流量，系统层路由会先于扩展生效，扩展里的 `direct` 规则可能无法绕过 VPN。此时请在 v2rayNG 的分应用代理中排除 Firefox，或按当前版本能力关闭 VPN、仅保留本地端口。
+
+预设端口取自 v2rayNG 默认值；若你在 v2rayNG 里改过端口，请直接编辑生成的 profile，或手动新建 FixedProfile。
+
 ## 目录
 
 - `src/`：上游 CoffeeScript 源码（omega-pac / omega-target / omega-target-chromium-extension 等）。
@@ -75,6 +90,8 @@ npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bund
   - `OmegaPac.SiteProxy` 匹配引擎。
   - `siteProxyRules` 持久化与 CRUD API（schemaVersion 3）。
   - Firefox `proxy.onRequest` 白名单优先分流。
+  - `siteProxyEnabled` 总开关，在 `FirefoxProxyImpl` 与 `ListenerProxyImpl` 两端门控白名单。
+  - 选项页规则搜索、JSON 导入导出与 v2rayNG 本地代理预设。
   - 自包含弹窗/选项页与 PO→messages.json 本地化转换。
   - jsdom UI 测试、构建校验与可复现的构建依赖。
 

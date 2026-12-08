@@ -3,7 +3,7 @@
 // 站点代理白名单管理页：复用后台 Options 的 siteProxyRules API。
 (function () {
   var doc = document;
-  var state = { rules: [], profiles: [], editingId: null, busy: false };
+  var state = { rules: [], profiles: [], editingId: null, busy: false, enabled: true, filter: '' };
 
   function $(id) { return doc.getElementById(id); }
 
@@ -81,10 +81,20 @@
     select.disabled = state.profiles.length === 0;
   }
 
+  function currentRules() {
+    var term = state.filter.trim().toLowerCase();
+    if (!term) return state.rules;
+    return state.rules.filter(function (rule) {
+      var paths = (rule.paths || []).join(' ');
+      return (rule.site + ' ' + rule.profileName + ' ' + paths).toLowerCase().indexOf(term) >= 0;
+    });
+  }
+
   function renderTable() {
     var tbody = $('rule-rows');
+    var rows = currentRules();
     tbody.textContent = '';
-    state.rules.forEach(function (rule) {
+    rows.forEach(function (rule) {
       var row = doc.createElement('tr');
 
       var siteCell = doc.createElement('td');
@@ -131,8 +141,18 @@
 
       tbody.appendChild(row);
     });
-    $('empty').hidden = state.rules.length > 0;
-    $('count').textContent = state.rules.length ? state.rules.length + ' 条规则' : '0 条规则';
+    var empty = $('empty');
+    if (state.rules.length === 0) {
+      empty.textContent = '还没有规则。在上方添加第一条站点代理规则。';
+    } else {
+      empty.textContent = '没有匹配的规则。';
+    }
+    empty.hidden = rows.length > 0;
+    if (state.filter.trim() && state.rules.length) {
+      $('count').textContent = rows.length + ' / ' + state.rules.length + ' 条规则';
+    } else {
+      $('count').textContent = state.rules.length ? state.rules.length + ' 条规则' : '0 条规则';
+    }
   }
 
   async function reloadRules() {
@@ -219,11 +239,134 @@
     }
   }
 
+  function setStatus(id, text, tone) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'msg ' + (tone || '');
+  }
+
+  async function toggleEnabled() {
+    var input = $('site-proxy-enabled');
+    var enabled = input.checked;
+    try {
+      state.enabled = (await send('setSiteProxyEnabled', enabled)) !== false;
+      input.checked = state.enabled;
+      setStatus('enabled-msg', state.enabled ? '已启用站点代理白名单' : '已关闭，所有站点走默认代理链', 'ok');
+    } catch (error) {
+      input.checked = !enabled;
+      setStatus('enabled-msg', error.message || '切换失败', 'err');
+    }
+  }
+
+  function exportRules() {
+    $('backup').value = JSON.stringify(state.rules, null, 2);
+    setStatus('backup-msg', '已生成 JSON，可复制保存。', 'ok');
+  }
+
+  function copyRules() {
+    var text = $('backup').value.trim();
+    if (!text) {
+      setStatus('backup-msg', '先点「导出」或粘贴 JSON。', 'err');
+      return;
+    }
+    var done = function () { setStatus('backup-msg', '已复制到剪贴板。', 'ok'); };
+    var fallback = function () {
+      $('backup').focus();
+      $('backup').select();
+      try {
+        if (doc.execCommand('copy')) return done();
+      } catch (error) { /* ignore */ }
+      setStatus('backup-msg', '复制失败，请手动全选复制。', 'err');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  async function importRules() {
+    var text = $('backup').value.trim();
+    if (!text) {
+      setStatus('backup-msg', '先粘贴要导入的 JSON。', 'err');
+      return;
+    }
+    var parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      setStatus('backup-msg', 'JSON 解析失败：' + error.message, 'err');
+      return;
+    }
+    if (!Array.isArray(parsed)) {
+      setStatus('backup-msg', 'JSON 必须是规则数组。', 'err');
+      return;
+    }
+    var added = 0;
+    var skipped = 0;
+    var existing = {};
+    state.rules.forEach(function (rule) {
+      existing[rule.site + '|' + (rule.coverSubdomain ? '1' : '0') + '|' + (rule.paths || []).join(',') + '|' + rule.profileName] = true;
+    });
+    for (var i = 0; i < parsed.length; i++) {
+      var item = parsed[i] || {};
+      var site = normalizeSite(item.site);
+      var profileName = String(item.profileName || '').trim();
+      if (!site || !profileName) { skipped++; continue; }
+      var cover = item.coverSubdomain === true;
+      var paths = parsePaths(Array.isArray(item.paths) ? item.paths.join(' ') : item.paths);
+      var key = site + '|' + (cover ? '1' : '0') + '|' + paths.join(',') + '|' + profileName;
+      if (existing[key]) { skipped++; continue; }
+      try {
+        await send('addSiteProxyRule', {
+          site: site,
+          coverSubdomain: cover,
+          paths: paths,
+          profileName: profileName
+        });
+        existing[key] = true;
+        added++;
+      } catch (error) {
+        skipped++;
+      }
+    }
+    await reloadRules();
+    setStatus('backup-msg', '导入完成：新增 ' + added + ' 条，跳过 ' + skipped + ' 条。', added ? 'ok' : 'err');
+  }
+
+  async function addPreset(name, scheme, port) {
+    if (state.profiles.some(function (profile) { return profile.name === name; })) {
+      setStatus('preset-msg', '已存在：' + name, 'err');
+      return;
+    }
+    try {
+      await send('addProfile', {
+        name: name,
+        profileType: 'FixedProfile',
+        color: '#7fb2f0',
+        fallbackProxy: { scheme: scheme, host: '127.0.0.1', port: port }
+      });
+      state.profiles = (await send('getSiteProxyProfiles')) || [];
+      renderProfiles();
+      $('profile').value = name;
+      setStatus('preset-msg', '已添加 ' + name + '，可在目标代理中选择。', 'ok');
+    } catch (error) {
+      setStatus('preset-msg', error.message || '添加失败', 'err');
+    }
+  }
+
   async function init() {
     try {
-      var results = await Promise.all([send('getSiteProxyRules'), send('getSiteProxyProfiles')]);
+      var results = await Promise.all([
+        send('getSiteProxyRules'),
+        send('getSiteProxyProfiles'),
+        send('getSiteProxyEnabled')
+      ]);
       state.rules = results[0] || [];
       state.profiles = results[1] || [];
+      state.enabled = results[2] !== false;
+      $('site-proxy-enabled').checked = state.enabled;
       renderProfiles();
       renderTable();
     } catch (error) {
@@ -237,6 +380,16 @@
       resetForm();
       setMessage('已取消编辑', '');
     });
+    $('search').addEventListener('input', function () {
+      state.filter = this.value;
+      renderTable();
+    });
+    $('site-proxy-enabled').addEventListener('change', toggleEnabled);
+    $('export-rules').addEventListener('click', exportRules);
+    $('copy-rules').addEventListener('click', copyRules);
+    $('import-rules').addEventListener('click', importRules);
+    $('preset-http').addEventListener('click', function () { addPreset('v2rayNG HTTP', 'http', 10809); });
+    $('preset-socks').addEventListener('click', function () { addPreset('v2rayNG SOCKS5', 'socks5', 10808); });
     $('rule-rows').addEventListener('click', function (event) {
       var button = event.target.closest ? event.target.closest('button[data-action]') : null;
       if (!button) return;

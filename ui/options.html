@@ -57,7 +57,7 @@
   .grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
   .field { display: block; font-size: 12px; color: var(--muted); }
   .field > span { display: block; margin-bottom: 4px; }
-  input[type="text"], select, textarea {
+  input[type="text"], input[type="search"], select, textarea {
     width: 100%;
     padding: 7px 9px;
     border: 1px solid var(--line);
@@ -121,6 +121,14 @@
     </header>
 
     <section class="card">
+      <h2>全局开关</h2>
+      <div class="option-row" style="margin-top: 0;">
+        <label><input type="checkbox" id="site-proxy-enabled"><span>启用站点代理白名单（关闭后所有站点走默认代理链）</span></label>
+        <span id="enabled-msg" class="msg" role="status"></span>
+      </div>
+    </section>
+
+    <section class="card">
       <h2 id="form-title">添加规则</h2>
       <form id="rule-form" novalidate>
         <div class="grid">
@@ -147,6 +155,9 @@
 
     <section class="card">
       <h2>全部规则</h2>
+      <label class="field" for="search" style="margin-bottom: 10px;"><span>搜索</span>
+        <input id="search" type="search" placeholder="站点、代理或路径" autocomplete="off">
+      </label>
       <div class="table-wrap">
         <table>
           <thead>
@@ -157,6 +168,28 @@
       </div>
       <p id="empty" class="empty" hidden>还没有规则。在上方填写站点并选择代理即可添加。</p>
       <p class="footnote">规则保存在浏览器本地存储中，仅对 http / https 请求生效。</p>
+    </section>
+
+    <section class="card">
+      <h2>备份与迁移</h2>
+      <p class="footnote" style="margin-top: 0;">导出为 JSON 文本；粘贴 JSON 后可导入，无效项会自动跳过。</p>
+      <textarea id="backup" rows="3" spellcheck="false" placeholder="导出的 JSON 会显示在这里，或粘贴要导入的 JSON"></textarea>
+      <div class="actions">
+        <button id="export-rules" type="button">导出</button>
+        <button id="copy-rules" type="button">复制</button>
+        <button id="import-rules" type="button">导入</button>
+        <span id="backup-msg" class="msg" role="status"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>v2rayNG 本地代理预设</h2>
+      <p class="footnote" style="margin-top: 0;">v2rayNG 默认本地端口：HTTP 10809、SOCKS5 10808。添加后可在「目标代理」中选择。</p>
+      <div class="actions">
+        <button id="preset-http" type="button">添加 v2rayNG HTTP</button>
+        <button id="preset-socks" type="button">添加 v2rayNG SOCKS5</button>
+        <span id="preset-msg" class="msg" role="status"></span>
+      </div>
     </section>
   </div>
   <script src="options.js"></script>

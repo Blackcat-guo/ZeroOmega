@@ -1035,6 +1035,22 @@ class Options
     profiles
 
   ###*
+  # Whether the site proxy whitelist is globally enabled.
+  # @returns {Boolean} True when the whitelist should be applied.
+  ###
+  getSiteProxyEnabled: ->
+    @_options['siteProxyEnabled'] != false
+
+  ###*
+  # Enable or disable the site proxy whitelist globally.
+  # @param {Boolean} enabled The new state.
+  # @returns {Promise<Boolean>} The persisted state.
+  ###
+  setSiteProxyEnabled: (enabled) ->
+    @log.method('Options#setSiteProxyEnabled', this, arguments)
+    @_setOptions({'siteProxyEnabled': !!enabled}).then => @getSiteProxyEnabled()
+
+  ###*
   # Add a site proxy whitelist rule.
   # @param {{}} rule The rule to add:
   #   {site, coverSubdomain, paths, profileName, id?}.

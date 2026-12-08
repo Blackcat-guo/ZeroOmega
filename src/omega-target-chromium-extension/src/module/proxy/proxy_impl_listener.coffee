@@ -35,7 +35,10 @@ class ListenerProxyImpl extends ProxyImpl
       # 因此白名单逻辑必须在这里同样生效。
       # 注意 @_options 是原始 options 映射（非 Options 实例），需直接用
       # OmegaPac.SiteProxy.match 遍历 siteProxyRules，不能调用 Options 方法。
-      siteProxyRules = @_options?['siteProxyRules'] ? []
+      siteProxyRules = if @_options?['siteProxyEnabled'] == false
+        []
+      else
+        @_options?['siteProxyRules'] ? []
       whitelistProfileName = null
       for rule in siteProxyRules
         whitelistProfileName = OmegaPac.SiteProxy.match(rule, request)
