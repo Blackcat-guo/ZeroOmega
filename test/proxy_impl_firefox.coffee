@@ -38,21 +38,23 @@ describe 'proxy_impl_firefox 站点代理白名单分流', ->
     delete global.browser
 
   it '命中白名单时以其 profile 为起点，覆盖默认 profile', ->
-    impl._options = {querySiteProxyRule: -> 'direct'}
+    impl._options =
+      siteProxyRules: [{site: 'example.com', coverSubdomain: true, paths: [], profileName: 'direct'}]
     impl._profile = fixedProfile
     return requestListener({url: 'http://example.com/news/a'}).then((result) ->
       expect(result).to.deep.equal({type: 'direct'})
     )
 
   it '未命中白名单时走默认 profile 链', ->
-    impl._options = {querySiteProxyRule: -> null}
+    impl._options = {siteProxyRules: []}
     impl._profile = fixedProfile
     return requestListener({url: 'http://example.com/news/a'}).then((result) ->
       expect(result).to.deep.equal([{type: 'http', host: '1.2.3.4', port: 8080}])
     )
 
   it '白名单命中不存在的 profile 时回退到默认 profile', ->
-    impl._options = {querySiteProxyRule: -> 'ghost'}
+    impl._options =
+      siteProxyRules: [{site: 'example.com', coverSubdomain: true, paths: [], profileName: 'ghost'}]
     impl._profile = fixedProfile
     return requestListener({url: 'http://example.com/news/a'}).then((result) ->
       expect(result).to.deep.equal([{type: 'http', host: '1.2.3.4', port: 8080}])

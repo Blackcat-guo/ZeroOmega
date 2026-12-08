@@ -56,7 +56,7 @@
 - [x] 改 `src/omega-target-chromium-extension/src/module/proxy/proxy_impl_firefox.coffee` `onRequest`：先查 `OmegaPac.SiteProxy.match(siteProxyRules, request)`，命中则以其 profile 为起点走现有 profile 链，未命中走原逻辑。
 - [x] 新增 `test/proxy_impl_firefox.coffee` 集成测试（命中覆盖默认、未命中走默认链、命中不存在 profile 回退）。
 - [x] 运行 `npm run build` 确认编译/打包通过（`npm test` 34 passing）。
-- [ ] 提交。
+- [x] 提交（commit 1ec2f34）。
 
 ### Task 5：自包含 UI（弹窗 + 选项页）
 - [ ] 写 `ui/popup.html` + `ui/popup.js`：当前标签站点展示、为该站点选择代理（profile 下拉）、勾选覆盖子域名/子路径、本站点已存条目列表与删除。
