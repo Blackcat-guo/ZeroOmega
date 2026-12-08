@@ -50,6 +50,9 @@
     "gecko": {
       "id": "zeroomega-siteproxy@example.org",
       "strict_min_version": "112.0"
+    },
+    "gecko_android": {
+      "strict_min_version": "120.0"
     }
   }
 }

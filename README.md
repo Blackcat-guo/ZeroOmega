@@ -14,7 +14,8 @@
 
 ## 环境要求
 
-- Firefox 112+（Manifest V3，`browser.proxy`）。
+- 桌面 Firefox 112+（Manifest V3，`browser.proxy`）。
+- Firefox for Android 120+（已在 manifest 声明 `gecko_android.strict_min_version = 120.0`）。
 - 构建需要 Node.js 18+ 与 npm。
 
 ## 构建与测试
@@ -35,6 +36,12 @@ npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bund
 3. 选择本仓库的 `dist/manifest.json`。
 
 正式分发需要在 AMO 签名或用 `web-ext sign` 生成已签名包；本仓库的 `release/` 只提供未签名 zip。
+
+### Firefox for Android
+
+- ZeroOmega 3.5.2 在 AMO 上标记为兼容 Firefox for Android 120+。Android 端支持 `browser.proxy.onRequest`，但不支持 `browser.proxy.settings`（调用会抛异常），因此扩展会自动回退到 `ListenerProxyImpl`。
+- 本二创已把站点代理白名单同时接入 `FirefoxProxyImpl`（桌面）与 `ListenerProxyImpl`（Android 实际使用的实现），两端分流行为一致。
+- 手机版 Firefox 无法通过 `about:debugging` 临时载入：稳定版只允许安装 AMO 签名的扩展。要在手机上使用，需要先把本扩展提交 AMO 签名（unlisted 渠道即可），再在 Firefox for Android 的扩展页安装；开发调试可用 `web-ext run --target=firefox-android`（需 adb 与 Nightly/调试版）。
 
 ## 使用
 

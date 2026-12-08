@@ -29,7 +29,21 @@ class ListenerProxyImpl extends ProxyImpl
     # The browser only recognizes native promises return values, not Bluebird.
     return NativePromise.resolve(@_optionsReady.then(=>
       request = OmegaPac.Conditions.requestFromUrl(requestDetails.url)
-      profile = @_profile
+      # 站点代理白名单优先级最高：命中则以其 profile 为分流起点。
+      # Firefox for Android 没有 chrome.contextMenus / proxy.settings，
+      # FirefoxProxyImpl.isSupported() 为 false，实际运行的是本实现，
+      # 因此白名单逻辑必须在这里同样生效。
+      # 注意 @_options 是原始 options 映射（非 Options 实例），需直接用
+      # OmegaPac.SiteProxy.match 遍历 siteProxyRules，不能调用 Options 方法。
+      siteProxyRules = @_options?['siteProxyRules'] ? []
+      whitelistProfileName = null
+      for rule in siteProxyRules
+        whitelistProfileName = OmegaPac.SiteProxy.match(rule, request)
+        break if whitelistProfileName
+      profile = if whitelistProfileName
+        OmegaPac.Profiles.byName(whitelistProfileName, @_options) ? @_profile
+      else
+        @_profile
       while profile
         result = OmegaPac.Profiles.match(profile, request)
         if not result
