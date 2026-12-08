@@ -2,6 +2,8 @@
 
 在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的 Firefox 扩展：为指定网站及其子链接单独选择代理。
 
+本仓库：<https://github.com/Blackcat-guo/ZeroOmega> ｜ 下载构建包：[Releases](https://github.com/Blackcat-guo/ZeroOmega/releases/tag/v3.5.2-siteproxy.1)
+
 ## 功能
 
 - **站点代理白名单**：在弹窗里为当前站点选择代理，一条规则即可覆盖该站点。
