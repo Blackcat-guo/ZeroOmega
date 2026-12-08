@@ -1,0 +1,99 @@
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const SRC = path.join(ROOT, 'src');
+const DIST = path.join(ROOT, 'dist');
+const ZD = '/tmp/zd'; // zero-dependencies 库（构建前由外部拉取）
+
+function rmrf(p){ if(fs.existsSync(p)) fs.rmSync(p, {recursive:true, force:true}); }
+function mkdirp(p){ fs.mkdirSync(p, {recursive:true}); }
+function copyDir(src, dst){ mkdirp(dst); for(const e of fs.readdirSync(src,{withFileTypes:true})){ const s=path.join(src,e.name), d=path.join(dst,e.name); if(e.isDirectory()) copyDir(s,d); else fs.copyFileSync(s,d);} }
+function copyFile(src,dst){ mkdirp(path.dirname(dst)); fs.copyFileSync(src,dst); }
+
+// ---------- 1. 清理 ----------
+rmrf(DIST); mkdirp(DIST);
+
+// ---------- 2. 编译扩展 coffee ----------
+const coffee = require('coffee-script');
+const extCoffeeDir = path.join(SRC,'omega-target-chromium-extension/src/coffee');
+const jsDir = path.join(DIST,'js');
+mkdirp(jsDir);
+const compile = (coffeePath, outName) => {
+  const src = fs.readFileSync(coffeePath,'utf8');
+  const js = coffee.compile(src, { filename: coffeePath });
+  fs.writeFileSync(path.join(jsDir, outName), js);
+  console.log('compiled', outName);
+};
+compile(path.join(extCoffeeDir,'background_preload.coffee'), 'background_preload.js');
+compile(path.join(extCoffeeDir,'omega_debug.coffee'), 'omega_debug.js');
+compile(path.join(extCoffeeDir,'background.coffee'), 'background.js');
+compile(path.join(extCoffeeDir,'log_error.coffee'), 'log_error.js');
+
+// ---------- 3. browserify 三 bundle ----------
+const browserify = require('browserify');
+function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
+  return new Promise((resolve, reject) => {
+    const entryAbs = path.join(pkgDir, entry);
+    const b = browserify({
+      entries: [entryAbs],
+      extensions: ['.coffee'],
+      standalone: standalone,
+      browserField: true,
+    });
+    b.transform('coffeeify');
+    b.bundle((err, buf) => {
+      if (err) { reject(err); return; }
+      fs.writeFileSync(path.join(jsDir, outName), buf);
+      console.log('bundled', outName, (buf.length/1024).toFixed(0)+'KB');
+      resolve();
+    });
+  });
+}
+
+(async () => {
+  try {
+    await buildBundle(path.join(SRC,'omega-pac'), 'index.coffee', 'OmegaPac', 'OmegaPac', 'omega_pac.min.js');
+    await buildBundle(path.join(SRC,'omega-target'), 'index.coffee', 'OmegaTarget', 'OmegaTarget', 'omega_target.min.js');
+    await buildBundle(path.join(SRC,'omega-target-chromium-extension'), 'index.coffee', 'OmegaTargetChromium', 'OmegaTargetChromium', 'omega_target_chromium_extension.min.js');
+
+    // ---------- 4. overlay ----------
+    const overlay = path.join(SRC,'omega-target-chromium-extension/overlay');
+    for (const f of ['x-background.js','localstorage-polyfill.js','indexedDB.js','log.js','popup-iframe.html','popup-iframe.js']) {
+      copyFile(path.join(overlay,f), path.join(DIST,f));
+    }
+    // manifest
+    const mf = JSON.parse(fs.readFileSync(path.join(overlay,'manifest-firefox.json'),'utf8'));
+    mf.permissions = (mf.permissions||[]).filter(p => p !== 'downloads');
+    fs.writeFileSync(path.join(DIST,'manifest.json'), JSON.stringify(mf, null, 2));
+
+    // ---------- 5. zero-dependencies lib ----------
+    const libDst = path.join(DIST,'lib','zero-dependencies');
+    for (const d of ['compare-versions','idb-keyval','moment','csso','fake-indexeddb','iframeResizer']) {
+      copyDir(path.join(ZD,d), path.join(libDst,d));
+    }
+    // script.js 桩（popup-iframe 用 $script；缺失时提供最小加载器）
+    mkdirp(path.join(libDst,'script.js'));
+    fs.writeFileSync(path.join(libDst,'script.js','script.min.js'),
+      "window.\$script=function(src,id,cb){var s=document.createElement('script');s.src=src;if(id)s.id=id;s.onload=function(){cb&&cb();};document.body.appendChild(s);};\n");
+
+    // ---------- 6. 图标 ----------
+    copyDir(path.join(ROOT,'src/omega-web-icons'), path.join(DIST,'img/icons'));
+
+    // ---------- 7. _locales ----------
+    copyDir(path.join(SRC,'omega-locales'), path.join(DIST,'_locales'));
+
+    // ---------- 8. UI ----------
+    copyFile(path.join(ROOT,'ui/popup.html'), path.join(DIST,'popup/index.html'));
+    copyFile(path.join(ROOT,'ui/popup.js'), path.join(DIST,'popup/js/popup.js'));
+    copyFile(path.join(ROOT,'ui/options.html'), path.join(DIST,'options.html'));
+    copyFile(path.join(ROOT,'ui/options.js'), path.join(DIST,'options.js'));
+
+    console.log('\nBUILD OK ->', DIST);
+  } catch (e) {
+    console.error('BUILD FAILED:', e && e.message);
+    console.error(e && e.stack);
+    process.exit(1);
+  }
+})();
