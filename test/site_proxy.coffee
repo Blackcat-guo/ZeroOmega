@@ -66,3 +66,58 @@ describe 'OmegaPac.SiteProxy', ->
   it '多级子域名命中（site 为子域时）', ->
     rule = {site: 'a.example.com', coverSubdomain: true, paths: [], profileName: 'proxy-a'}
     expect(SiteProxy.match(rule, req('b.a.example.com'))).to.equal 'proxy-a'
+
+  describe 'resolve + 子资源继承', ->
+    rule = {site: 'example.com', coverSubdomain: true, paths: ['/news/*'], profileName: 'proxy-a', subresource: true}
+    doc = 'https://example.com/news/1'
+
+    it '直接命中时返回 via=direct', ->
+      decision = SiteProxy.resolve([rule], req('example.com', '/news/1'), {subresourceEnabled: true})
+      expect(decision.profileName).to.equal 'proxy-a'
+      expect(decision.via).to.equal 'direct'
+
+    it '开启继承时，文档 URL 命中的子资源沿用代理', ->
+      decision = SiteProxy.resolve([rule], req('cdn.other.com', '/img.png'),
+        {subresourceEnabled: true, documentUrl: doc, type: 'image'})
+      expect(decision.profileName).to.equal 'proxy-a'
+      expect(decision.via).to.equal 'document'
+
+    it '关闭继承时，第三方子资源不回退', ->
+      decision = SiteProxy.resolve([rule], req('cdn.other.com', '/img.png'),
+        {subresourceEnabled: false, documentUrl: doc, type: 'image'})
+      expect(decision.profileName).to.equal null
+      expect(decision.via).to.equal null
+
+    it '主文档请求不受继承影响', ->
+      decision = SiteProxy.resolve([rule], req('cdn.other.com', '/'),
+        {subresourceEnabled: true, documentUrl: doc, type: 'main_frame'})
+      expect(decision.profileName).to.equal null
+
+    it '规则 subresource=false 时不继承', ->
+      plain = {site: 'example.com', coverSubdomain: true, paths: ['/news/*'], profileName: 'proxy-a', subresource: false}
+      decision = SiteProxy.resolve([plain], req('cdn.other.com', '/img.png'),
+        {subresourceEnabled: true, documentUrl: doc, type: 'image'})
+      expect(decision.profileName).to.equal null
+
+    it '无 documentUrl 时可用 originUrl 回退', ->
+      decision = SiteProxy.resolve([rule], req('cdn.other.com', '/img.png'),
+        {subresourceEnabled: true, originUrl: doc, type: 'script'})
+      expect(decision.profileName).to.equal 'proxy-a'
+      expect(decision.via).to.equal 'origin'
+
+    it 'DecisionCache 命中并遵守容量上限', ->
+      cache = new SiteProxy.DecisionCache(2)
+      cache.set('a', 'p1')
+      expect(cache.get('a')).to.equal 'p1'
+      cache.set('b', 'p2')
+      cache.set('c', 'p3')
+      expect(cache.get('a')).to.equal undefined
+      expect(cache.get('b')).to.equal 'p2'
+      expect(cache.get('c')).to.equal 'p3'
+      cache.clear()
+      expect(cache.get('b')).to.equal undefined
+
+    it 'DecisionCache 可缓存 null 决策', ->
+      cache = new SiteProxy.DecisionCache(2)
+      cache.set('x', null)
+      expect(cache.get('x')).to.equal null

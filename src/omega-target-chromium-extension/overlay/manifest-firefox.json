@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Proxy SwitchyOmega 3 (ZeroOmega)",
-  "version": "3.5.2",
+  "version": "3.5.3",
   "description": "__MSG_manifest_app_description__",
   "icons": {
     "16": "img/icons/omega-action-16.png",
@@ -46,6 +46,20 @@
     "contextMenus"
   ],
   "host_permissions": ["<all_urls>"],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["geospoof-content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["geospoof-page.js"],
+      "matches": ["<all_urls>"]
+    }
+  ],
   "browser_specific_settings": {
     "gecko": {
       "id": "zeroomega-siteproxy@example.org",

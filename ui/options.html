@@ -7,106 +7,265 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #ffffff;
-    --fg: #1f2328;
-    --muted: #6e7781;
-    --line: #d8dee4;
-    --accent: #0b6bcb;
-    --accent-fg: #ffffff;
-    --panel: #f6f8fa;
-    --danger: #c62828;
-    --ok: #1a7f37;
-    --chip: #eaf2fd;
-    --chip-fg: #0b4f9c;
+    --bg: #f5f5f7;
+    --bg-elev: rgba(255, 255, 255, .78);
+    --card-border: rgba(0, 0, 0, .06);
+    --fg: #1d1d1f;
+    --fg-secondary: #6e6e73;
+    --fg-tertiary: #8e8e93;
+    --line: rgba(60, 60, 67, .14);
+    --blue: #007aff;
+    --on-blue: #ffffff;
+    --green: #34c759;
+    --red: #ff3b30;
+    --fill: rgba(120, 120, 128, .16);
+    --fill-soft: rgba(120, 120, 128, .08);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .05);
+    --shadow-soft: 0 1px 2px rgba(0, 0, 0, .04);
+    --blur: blur(20px) saturate(180%);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0f1218;
-      --fg: #e6edf3;
-      --muted: #9aa4b2;
-      --line: #2a3038;
-      --accent: #4c9aff;
-      --accent-fg: #0b1220;
-      --panel: #161b22;
-      --danger: #ff7b72;
-      --ok: #3fb950;
-      --chip: #16263d;
-      --chip-fg: #9ecbff;
+      --bg: #1c1c1e;
+      --bg-elev: rgba(44, 44, 46, .78);
+      --card-border: rgba(255, 255, 255, .08);
+      --fg: #f5f5f7;
+      --fg-secondary: #a1a1a6;
+      --fg-tertiary: #8e8e93;
+      --line: rgba(120, 120, 128, .36);
+      --blue: #0a84ff;
+      --green: #30d158;
+      --red: #ff453a;
+      --fill: rgba(120, 120, 128, .32);
+      --fill-soft: rgba(120, 120, 128, .18);
+      --shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 8px 24px rgba(0, 0, 0, .4);
+      --shadow-soft: 0 1px 2px rgba(0, 0, 0, .35);
     }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
   body {
+    min-height: 100vh;
     background: var(--bg);
     color: var(--fg);
-    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
-  .page { max-width: 880px; margin: 0 auto; padding: 28px 20px 40px; }
-  .page-head { display: flex; align-items: flex-start; gap: 16px; justify-content: space-between; margin-bottom: 18px; }
-  .page-head h1 { margin: 0; font-size: 21px; letter-spacing: .2px; }
-  .page-head p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
-  .chip { background: var(--chip); color: var(--chip-fg); border-radius: 999px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+  .page { max-width: 920px; margin: 0 auto; padding: 32px 24px 56px; }
+
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  .page-head h1 { margin: 0; font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -.03em; }
+  .page-head p { margin: 8px 0 0; max-width: 56ch; font-size: 14px; color: var(--fg-secondary); }
+  .chip {
+    display: inline-block;
+    flex: none;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(0, 122, 255, .12);
+    color: var(--blue);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
   .card {
-    background: var(--panel);
+    background: var(--bg-elev);
+    border: 1px solid var(--card-border);
+    border-radius: 18px;
+    padding: 20px;
+    margin-bottom: 16px;
+    box-shadow: var(--shadow);
+    -webkit-backdrop-filter: var(--blur);
+    backdrop-filter: var(--blur);
+  }
+  .card h2 { margin: 0 0 14px; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid.form-grid { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+  .grid .field { margin-bottom: 0; }
+  .geo-grid { margin-top: 16px; }
+
+  .field { display: block; margin-bottom: 14px; font-size: 12px; color: var(--fg-secondary); }
+  .field > span { display: block; margin-bottom: 6px; font-weight: 500; }
+
+  input[type="text"], input[type="search"], input[type="number"], select, textarea {
+    width: 100%;
+    height: 40px;
+    padding: 8px 12px;
     border: 1px solid var(--line);
     border-radius: 12px;
-    padding: 18px;
-    margin-bottom: 18px;
-  }
-  .card h2 { margin: 0 0 14px; font-size: 14px; font-weight: 650; }
-  .grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
-  .field { display: block; font-size: 12px; color: var(--muted); }
-  .field > span { display: block; margin-bottom: 4px; }
-  input[type="text"], input[type="search"], select, textarea {
-    width: 100%;
-    padding: 7px 9px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--bg);
+    background: var(--bg-elev);
     color: var(--fg);
     font: inherit;
+    font-size: 15px;
+    -webkit-appearance: none;
+    appearance: none;
+    transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
   }
-  textarea { resize: vertical; min-height: 38px; }
-  input:focus, select:focus, textarea:focus, button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
+  textarea { height: auto; min-height: 84px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
+  input::placeholder, textarea::placeholder { color: var(--fg-tertiary); }
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px rgba(0, 122, 255, .22);
   }
-  .option-row { display: flex; align-items: center; gap: 9px; margin: 14px 0 0; }
-  .option-row label { display: flex; align-items: center; gap: 7px; font-size: 13px; }
-  .option-row input { accent-color: var(--accent); }
-  .actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  .select { position: relative; }
+  .select select { padding-right: 34px; }
+  .select::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    right: 14px;
+    width: 7px;
+    height: 7px;
+    margin-top: -5px;
+    border-right: 1.6px solid var(--fg-tertiary);
+    border-bottom: 1.6px solid var(--fg-tertiary);
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+
+  /* iOS 风格开关：原生 checkbox 仍可聚焦、可被读屏识别 */
+  .switch {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .switch > input[type="checkbox"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .switch .track {
+    position: relative;
+    flex: none;
+    width: 51px;
+    height: 31px;
+    margin-top: 1px;
+    border-radius: 999px;
+    background: var(--fill);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .05);
+    transition: background-color .25s cubic-bezier(.2, .8, .2, 1);
+  }
+  .switch .track::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, .15), 0 1px 1px rgba(0, 0, 0, .16);
+    transition: transform .25s cubic-bezier(.2, .8, .2, 1);
+  }
+  .switch .track::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
+    opacity: 0;
+    transition: opacity .25s ease;
+  }
+  .switch > input:checked + .track { background: var(--green); }
+  .switch > input:checked + .track::before { transform: translateX(20px); }
+  .switch > input:checked + .track::after { opacity: 1; }
+  .switch > input:focus-visible + .track { outline: 3px solid rgba(0, 122, 255, .35); outline-offset: 2px; }
+  .switch-text { padding-top: 4px; font-size: 14px; line-height: 1.4; }
+  .switch-sub { display: block; margin-top: 2px; font-size: 12px; color: var(--fg-secondary); }
+
+  .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
   button {
     font: inherit;
-    border-radius: 8px;
+    font-size: 14px;
     border: 1px solid var(--line);
-    background: var(--bg);
+    border-radius: 10px;
+    background: var(--bg-elev);
     color: var(--fg);
-    padding: 7px 13px;
+    padding: 9px 14px;
     cursor: pointer;
+    transition: transform .12s ease, filter .15s ease, opacity .15s ease;
   }
-  button:disabled { opacity: .55; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
-  button.danger { color: var(--danger); }
-  button.small { padding: 3px 9px; font-size: 12px; }
-  .msg { font-size: 12px; }
-  .msg.ok { color: var(--ok); }
-  .msg.err { color: var(--danger); }
-  .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  button:hover:not(:disabled) { filter: brightness(.97); }
+  button:active:not(:disabled) { transform: scale(.985); }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible { outline: 3px solid rgba(0, 122, 255, .35); outline-offset: 2px; }
+  button.primary {
+    border-color: transparent;
+    background: var(--blue);
+    color: var(--on-blue);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 122, 255, .3);
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.06); }
+  button.danger { color: var(--red); }
+  button.small { padding: 4px 10px; font-size: 12px; border-radius: 8px; }
+
+  .msg { margin: 0; font-size: 12px; color: var(--fg-secondary); }
+  .msg:empty { display: none; }
+  .msg.ok { color: var(--green); }
+  .msg.err { color: var(--red); }
+  .status-row { margin-top: 10px; }
+
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    background: var(--bg-elev);
+  }
+  table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th {
+    color: var(--fg-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    background: var(--fill-soft);
+  }
   tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: var(--fill-soft); }
   td.site { font-weight: 600; overflow-wrap: anywhere; }
-  td.paths code { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  td.paths code { font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
   td.actions { white-space: nowrap; }
   td.actions button + button { margin-left: 6px; }
-  .badge { display: inline-block; margin-left: 6px; background: var(--chip); color: var(--chip-fg); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 500; vertical-align: 1px; }
-  .empty { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-  .footnote { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
-  @media (max-width: 620px) {
-    .page { padding: 20px 14px 32px; }
-    .grid { grid-template-columns: 1fr; }
-    .page-head { flex-direction: column; gap: 8px; }
+  .badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: rgba(0, 122, 255, .12);
+    color: var(--blue);
+    font-size: 11px;
+    font-weight: 600;
+    vertical-align: 1px;
+  }
+  .empty { margin: 8px 0 0; color: var(--fg-secondary); font-size: 13px; }
+  .footnote { margin: 10px 0 0; color: var(--fg-secondary); font-size: 12.5px; }
+  .footnote code { font-size: 12px; }
+  [hidden] { display: none !important; }
+
+  @media (max-width: 700px) {
+    .page { padding: 22px 14px 36px; }
+    .page-head { flex-direction: column; align-items: flex-start; gap: 10px; margin-bottom: 18px; }
+    .page-head h1 { font-size: 26px; }
+    .page-head p { font-size: 13px; }
+    .card { padding: 16px; border-radius: 16px; }
+    .grid, .grid.form-grid { grid-template-columns: 1fr; gap: 12px; }
+    .actions { gap: 8px; }
+    th, td { padding: 10px 10px; }
   }
 </style>
 </head>
@@ -121,26 +280,70 @@
     </header>
 
     <section class="card">
-      <h2>全局开关</h2>
-      <div class="option-row" style="margin-top: 0;">
-        <label><input type="checkbox" id="site-proxy-enabled"><span>启用站点代理白名单（关闭后所有站点走默认代理链）</span></label>
-        <span id="enabled-msg" class="msg" role="status"></span>
+      <h2>代理总开关</h2>
+      <label class="switch">
+        <input type="checkbox" id="site-proxy-enabled">
+        <span class="track" aria-hidden="true"></span>
+        <span class="switch-text">启用站点代理白名单<span class="switch-sub">关闭后所有站点走默认代理链</span></span>
+      </label>
+      <p id="enabled-msg" class="msg status-row" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card">
+      <h2>子资源继承代理</h2>
+      <label class="switch">
+        <input type="checkbox" id="subresource-enabled" checked>
+        <span class="track" aria-hidden="true"></span>
+        <span class="switch-text">子资源继承代理<span class="switch-sub">勾选后，页面内的脚本、样式、图片等子资源沿用页面命中的代理</span></span>
+      </label>
+      <p id="subresource-msg" class="msg status-row" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card">
+      <h2>位置与时区伪装（GeoSpoof）</h2>
+      <label class="switch">
+        <input type="checkbox" id="geo-enabled">
+        <span class="track" aria-hidden="true"></span>
+        <span class="switch-text">启用位置与时区伪装<span class="switch-sub">向网页返回下方设定的经纬度、精度与时区偏移</span></span>
+      </label>
+      <div class="grid geo-grid">
+        <label class="field" for="geo-lat"><span>纬度（-90 ~ 90）</span>
+          <input id="geo-lat" type="number" step="any" min="-90" max="90" inputmode="decimal" placeholder="39.9042">
+        </label>
+        <label class="field" for="geo-lng"><span>经度（-180 ~ 180）</span>
+          <input id="geo-lng" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="116.4074">
+        </label>
+        <label class="field" for="geo-accuracy"><span>精度（米）</span>
+          <input id="geo-accuracy" type="number" step="1" min="0" inputmode="decimal" value="10">
+        </label>
+        <label class="field" for="geo-timezone"><span>时区偏移（UTC 小时，-12 ~ 14）</span>
+          <input id="geo-timezone" type="number" step="0.5" min="-12" max="14" inputmode="decimal" value="0">
+        </label>
+      </div>
+      <div class="actions">
+        <button id="geo-save" class="primary" type="button">保存位置设置</button>
+        <button id="geo-clear" type="button">清除伪装</button>
+        <span id="geo-msg" class="msg" role="status" aria-live="polite"></span>
       </div>
     </section>
 
     <section class="card">
       <h2 id="form-title">添加规则</h2>
       <form id="rule-form" novalidate>
-        <div class="grid">
+        <div class="grid form-grid">
           <label class="field" for="site"><span>站点</span>
             <input id="site" type="text" autocomplete="off" spellcheck="false" placeholder="example.com">
           </label>
           <label class="field" for="profile"><span>目标代理</span>
-            <select id="profile"></select>
+            <div class="select"><select id="profile"></select></div>
           </label>
         </div>
-        <div class="option-row">
-          <label><input type="checkbox" id="cover-subdomain"><span>覆盖子域名 <code>*.example.com</code></span></label>
+        <div style="margin-top: 14px;">
+          <label class="switch">
+            <input type="checkbox" id="cover-subdomain">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">覆盖子域名 <code>*.example.com</code></span>
+          </label>
         </div>
         <label class="field" for="paths" style="margin-top: 14px;"><span>子路径（可选，多个用换行或逗号分隔）</span>
           <textarea id="paths" rows="2" spellcheck="false" placeholder="/news/*&#10;/docs/*"></textarea>
@@ -148,14 +351,14 @@
         <div class="actions">
           <button id="save" class="primary" type="submit">添加规则</button>
           <button id="cancel" type="button" hidden>取消编辑</button>
-          <span id="form-msg" class="msg" role="status"></span>
+          <span id="form-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
       </form>
     </section>
 
     <section class="card">
       <h2>全部规则</h2>
-      <label class="field" for="search" style="margin-bottom: 10px;"><span>搜索</span>
+      <label class="field" for="search" style="margin-bottom: 12px;"><span>搜索</span>
         <input id="search" type="search" placeholder="站点、代理或路径" autocomplete="off">
       </label>
       <div class="table-wrap">
@@ -178,7 +381,7 @@
         <button id="export-rules" type="button">导出</button>
         <button id="copy-rules" type="button">复制</button>
         <button id="import-rules" type="button">导入</button>
-        <span id="backup-msg" class="msg" role="status"></span>
+        <span id="backup-msg" class="msg" role="status" aria-live="polite"></span>
       </div>
     </section>
 
@@ -188,7 +391,7 @@
       <div class="actions">
         <button id="preset-http" type="button">添加 v2rayNG HTTP</button>
         <button id="preset-socks" type="button">添加 v2rayNG SOCKS5</button>
-        <span id="preset-msg" class="msg" role="status"></span>
+        <span id="preset-msg" class="msg" role="status" aria-live="polite"></span>
       </div>
     </section>
   </div>

@@ -91,6 +91,8 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     copyFile(path.join(ROOT,'ui/popup.js'), path.join(DIST,'popup/js/popup.js'));
     copyFile(path.join(ROOT,'ui/options.html'), path.join(DIST,'options.html'));
     copyFile(path.join(ROOT,'ui/options.js'), path.join(DIST,'options.js'));
+    copyFile(path.join(ROOT,'ui/geospoof-content.js'), path.join(DIST,'geospoof-content.js'));
+    copyFile(path.join(ROOT,'ui/geospoof-page.js'), path.join(DIST,'geospoof-page.js'));
 
     console.log('\nBUILD OK ->', DIST);
   } catch (e) {

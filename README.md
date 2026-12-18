@@ -1,8 +1,8 @@
 # ZeroOmega 站点代理版（Firefox 二创）
 
-在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的 Firefox 扩展：为指定网站及其子链接单独选择代理。
+在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的 Firefox 扩展：为指定网站及其子链接单独选择代理，并集成位置伪装与性能优化。
 
-本仓库：<https://github.com/Blackcat-guo/ZeroOmega> ｜ 下载构建包：[Releases](https://github.com/Blackcat-guo/ZeroOmega/releases/tag/v3.5.2-siteproxy.1)
+本仓库：<https://github.com/Blackcat-guo/ZeroOmega>
 
 ## 功能
 
@@ -10,7 +10,11 @@
 - **子链接覆盖**：
   - 勾选「覆盖子域名」：规则对 `*.example.com` 生效（含 `example.com` 本身）。
   - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
+- **子资源继承代理（可开关）**：访问已命中白名单的网站时，其引用的第三方脚本、样式、图片等子资源自动沿用该页面命中的代理；关闭后子资源按自身域名重新匹配规则。每条规则还可单独设 `subresource: false` 退出继承。
 - **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 默认代理。命中白名单的请求不会被其他规则覆盖。
+- **位置与时区伪装（GeoSpoof）**：选项页设置经纬度、精度、时区偏移后，网页读取 `navigator.geolocation`、`Date.prototype.getTimezoneOffset`、`Intl.DateTimeFormat` 时返回伪装值；可随时关闭或清除。
+- **苹果风格界面**：弹窗与选项页采用 Apple HIG 风格（毛玻璃、圆角卡片、分段控件、iOS 开关、系统字体与深浅色自适应）。
+- **运行时性能**：白名单匹配结果带容量上限（2048）的 LRU 决策缓存，配置变更或开关切换时自动失效，避免每个请求重复遍历规则与正则。
 - **管理页**：选项页可添加、编辑、删除规则，查看全部站点代理配置。
 - **白名单总开关**：选项页可一键停用全部站点代理规则，所有请求回到默认代理链。
 - **规则搜索**：按站点、代理或子路径即时过滤规则表。

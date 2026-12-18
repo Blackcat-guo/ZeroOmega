@@ -1051,6 +1051,60 @@ class Options
     @_setOptions({'siteProxyEnabled': !!enabled}).then => @getSiteProxyEnabled()
 
   ###*
+  # Whether subresources inherit the proxy of a whitelisted parent page.
+  ###
+  getSiteProxySubresourceEnabled: ->
+    @_options['siteProxySubresourceEnabled'] != false
+
+  ###*
+  # Enable or disable subresource proxy inheritance globally.
+  ###
+  setSiteProxySubresourceEnabled: (enabled) ->
+    @log.method('Options#setSiteProxySubresourceEnabled', this, arguments)
+    @_setOptions({'siteProxySubresourceEnabled': !!enabled}).then =>
+      @getSiteProxySubresourceEnabled()
+
+  ###*
+  # Return the GeoSpoof configuration.
+  ###
+  getGeoSpoofConfig: ->
+    cfg = @_options['geoSpoof']
+    cfg = {} unless cfg and typeof cfg == 'object'
+    num = (v, d) ->
+      n = Number(v)
+      if isFinite(n) then n else d
+    {
+      enabled: cfg.enabled is true
+      lat: num(cfg.lat, 0)
+      lng: num(cfg.lng, 0)
+      accuracy: num(cfg.accuracy, 10)
+      tzOffset: num(cfg.tzOffset, 0)
+    }
+
+  ###*
+  # Save GeoSpoof configuration with range validation.
+  ###
+  setGeoSpoofConfig: (cfg) ->
+    @log.method('Options#setGeoSpoofConfig', this, arguments)
+    cfg ?= {}
+    n = (v) -> Number(v)
+    lat = n(cfg.lat)
+    lng = n(cfg.lng)
+    accuracy = n(cfg.accuracy)
+    tzOffset = n(cfg.tzOffset)
+    return Promise.reject(new Error('纬度需在 -90 ~ 90 之间')) unless isFinite(lat) and lat >= -90 and lat <= 90
+    return Promise.reject(new Error('经度需在 -180 ~ 180 之间')) unless isFinite(lng) and lng >= -180 and lng <= 180
+    return Promise.reject(new Error('精度需为非负数')) unless isFinite(accuracy) and accuracy >= 0
+    return Promise.reject(new Error('时区偏移需在 -12 ~ 14 之间')) unless isFinite(tzOffset) and tzOffset >= -12 and tzOffset <= 14
+    value =
+      enabled: cfg.enabled is true
+      lat: lat
+      lng: lng
+      accuracy: accuracy
+      tzOffset: tzOffset
+    @_setOptions({'geoSpoof': value}).then => @getGeoSpoofConfig()
+
+  ###*
   # Add a site proxy whitelist rule.
   # @param {{}} rule The rule to add:
   #   {site, coverSubdomain, paths, profileName, id?}.
@@ -1137,6 +1191,7 @@ class Options
       coverSubdomain: rule.coverSubdomain is true
       paths: rule.paths.map((path) -> ('' + path).toLowerCase())
       profileName: rule.profileName
+      subresource: rule.subresource != false
     return {rule: normalized}
 
   ###*

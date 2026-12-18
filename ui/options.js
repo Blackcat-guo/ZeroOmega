@@ -356,19 +356,78 @@
     }
   }
 
+  async function toggleSubresource() {
+    var input = $('subresource-enabled');
+    var enabled = input.checked;
+    try {
+      var result = await send('setSiteProxySubresourceEnabled', enabled);
+      input.checked = result !== false;
+      setStatus('subresource-msg', input.checked ? '已开启：页面引用的第三方资源自动沿用该页面命中的代理' : '已关闭：子资源按自身域名重新匹配规则', 'ok');
+    } catch (error) {
+      input.checked = !enabled;
+      setStatus('subresource-msg', error.message || '切换失败', 'err');
+    }
+  }
+
+  function fillGeoSpoof(cfg) {
+    cfg = cfg || {};
+    $('geo-enabled').checked = cfg.enabled === true;
+    $('geo-lat').value = cfg.lat != null ? cfg.lat : 0;
+    $('geo-lng').value = cfg.lng != null ? cfg.lng : 0;
+    $('geo-accuracy').value = cfg.accuracy != null ? cfg.accuracy : 10;
+    $('geo-timezone').value = cfg.tzOffset != null ? cfg.tzOffset : 0;
+  }
+
+  async function loadGeoSpoof() {
+    try {
+      fillGeoSpoof(await send('getGeoSpoofConfig'));
+    } catch (error) {
+      setStatus('geo-msg', error.message || '读取位置设置失败', 'err');
+    }
+  }
+
+  async function saveGeoSpoof() {
+    var payload = {
+      enabled: $('geo-enabled').checked,
+      lat: Number($('geo-lat').value),
+      lng: Number($('geo-lng').value),
+      accuracy: Number($('geo-accuracy').value),
+      tzOffset: Number($('geo-timezone').value)
+    };
+    try {
+      var saved = await send('setGeoSpoofConfig', payload);
+      fillGeoSpoof(saved);
+      setStatus('geo-msg', saved.enabled ? '已保存并启用位置与时区伪装' : '已保存（未启用）', 'ok');
+    } catch (error) {
+      setStatus('geo-msg', error.message || '保存失败', 'err');
+    }
+  }
+
+  async function clearGeoSpoof() {
+    try {
+      fillGeoSpoof(await send('setGeoSpoofConfig', { enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0 }));
+      setStatus('geo-msg', '已清除并关闭伪装', 'ok');
+    } catch (error) {
+      setStatus('geo-msg', error.message || '清除失败', 'err');
+    }
+  }
+
   async function init() {
     try {
       var results = await Promise.all([
         send('getSiteProxyRules'),
         send('getSiteProxyProfiles'),
-        send('getSiteProxyEnabled')
+        send('getSiteProxyEnabled'),
+        send('getSiteProxySubresourceEnabled')
       ]);
       state.rules = results[0] || [];
       state.profiles = results[1] || [];
       state.enabled = results[2] !== false;
       $('site-proxy-enabled').checked = state.enabled;
+      $('subresource-enabled').checked = results[3] !== false;
       renderProfiles();
       renderTable();
+      await loadGeoSpoof();
     } catch (error) {
       setMessage(error.message || '读取配置失败，请打开 ZeroOmega 后台后重试。', 'err');
     }
@@ -385,6 +444,10 @@
       renderTable();
     });
     $('site-proxy-enabled').addEventListener('change', toggleEnabled);
+    $('subresource-enabled').addEventListener('change', toggleSubresource);
+    $('geo-save').addEventListener('click', saveGeoSpoof);
+    $('geo-clear').addEventListener('click', clearGeoSpoof);
+    $('geo-enabled').addEventListener('change', saveGeoSpoof);
     $('export-rules').addEventListener('click', exportRules);
     $('copy-rules').addEventListener('click', copyRules);
     $('import-rules').addEventListener('click', importRules);

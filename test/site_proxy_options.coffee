@@ -174,3 +174,37 @@ describe 'Options#siteProxyRules', ->
         throw new Error 'should reject'
       .catch (err) ->
         expect(err.message).to.match /Invalid schemaVersion/
+
+describe 'Options#siteProxySubresourceEnabled & geoSpoof', ->
+  it '子资源继承默认开启，显式 false 时关闭', ->
+    expect(newOptions().getSiteProxySubresourceEnabled()).to.equal true
+    expect(newOptions({siteProxySubresourceEnabled: false}).getSiteProxySubresourceEnabled()).to.equal false
+
+  it '规则归一化保留 subresource 标志（缺省 true）', ->
+    opts = newOptions({'+direct': {name: 'direct', profileType: 'DirectProfile'}})
+    a = opts._normalizeSiteProxyRule({site: 'a.com', paths: [], profileName: 'direct'})
+    b = opts._normalizeSiteProxyRule({site: 'b.com', paths: [], profileName: 'direct', subresource: false})
+    expect(a.rule.subresource).to.equal true
+    expect(b.rule.subresource).to.equal false
+
+  it 'geoSpoof 缺省关闭并给出默认数值', ->
+    cfg = newOptions().getGeoSpoofConfig()
+    expect(cfg).to.deep.equal {enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0}
+
+  it 'geoSpoof 保存后可读回，越界值被拒绝', ->
+    opts = newOptions()
+    opts._setOptions = (changes) ->
+      opts._options = Object.assign({}, opts._options, changes)
+      Promise.resolve()
+    return opts.setGeoSpoofConfig({enabled: true, lat: 39.9, lng: 116.4, accuracy: 5, tzOffset: 8}).then (saved) ->
+      expect(saved.enabled).to.equal true
+      expect(saved.lat).to.equal 39.9
+      expect(opts.getGeoSpoofConfig().tzOffset).to.equal 8
+      opts.setGeoSpoofConfig({enabled: true, lat: 91, lng: 0, accuracy: 5, tzOffset: 0}).then ->
+        throw new Error 'should reject'
+      .catch (err) ->
+        expect(err.message).to.match /纬度/
+        opts.setGeoSpoofConfig({enabled: true, lat: 0, lng: 181, accuracy: 5, tzOffset: 0}).then ->
+          throw new Error 'should reject'
+        .catch (err2) ->
+          expect(err2.message).to.match /经度/

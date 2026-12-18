@@ -9,6 +9,7 @@ class ListenerProxyImpl extends ProxyImpl
   features: ['fullUrl', 'socks5Auth']
   constructor: ->
     super(arguments...)
+    @_decisionCache = new OmegaPac.SiteProxy.DecisionCache(2048)
     @_optionsReady = new NativePromise (resolve) =>
       @_optionsReadyCallback = resolve
     # We want to register listeners early so that it can start blocking requests
@@ -22,6 +23,7 @@ class ListenerProxyImpl extends ProxyImpl
   applyProfile: (profile, state, options) ->
     @_options = options
     @_profile = profile
+    @_decisionCache?.clear()
     @_optionsReadyCallback?()
     @_optionsReadyCallback = null
     return @setProxyAuth(profile, options)
@@ -35,14 +37,32 @@ class ListenerProxyImpl extends ProxyImpl
       # 因此白名单逻辑必须在这里同样生效。
       # 注意 @_options 是原始 options 映射（非 Options 实例），需直接用
       # OmegaPac.SiteProxy.match 遍历 siteProxyRules，不能调用 Options 方法。
-      siteProxyRules = if @_options?['siteProxyEnabled'] == false
-        []
+      enabled = @_options?['siteProxyEnabled'] != false
+      siteProxyRules = if enabled
+        @_options?['siteProxyRules'] ? (@_emptySiteProxyRules ?= [])
       else
-        @_options?['siteProxyRules'] ? []
-      whitelistProfileName = null
-      for rule in siteProxyRules
-        whitelistProfileName = OmegaPac.SiteProxy.match(rule, request)
-        break if whitelistProfileName
+        @_emptySiteProxyRules ?= []
+      subresourceEnabled = @_options?['siteProxySubresourceEnabled'] != false
+      if @_cacheRules isnt siteProxyRules or @_cacheEnabled isnt enabled or
+          @_cacheSubresource isnt subresourceEnabled
+        @_decisionCache.clear()
+        @_cacheRules = siteProxyRules
+        @_cacheEnabled = enabled
+        @_cacheSubresource = subresourceEnabled
+      cacheKey = [requestDetails.url, requestDetails.documentUrl or '',
+        requestDetails.originUrl or '', requestDetails.type or '',
+        subresourceEnabled].join('|')
+      cached = @_decisionCache.get(cacheKey)
+      if cached is undefined
+        decision = OmegaPac.SiteProxy.resolve(siteProxyRules, request,
+          subresourceEnabled: subresourceEnabled
+          documentUrl: requestDetails.documentUrl
+          originUrl: requestDetails.originUrl
+          type: requestDetails.type)
+        whitelistProfileName = decision.profileName
+        @_decisionCache.set(cacheKey, whitelistProfileName)
+      else
+        whitelistProfileName = cached
       profile = if whitelistProfileName
         OmegaPac.Profiles.byName(whitelistProfileName, @_options) ? @_profile
       else
