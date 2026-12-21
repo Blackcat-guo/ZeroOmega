@@ -15,7 +15,14 @@ class SettingsProxyImpl extends ProxyImpl
         chrome.proxy.settings.get {}, @_proxyChangeListener
         return
     config = {}
-    if profile.profileType == 'DirectProfile'
+    # Direct/Fixed 只能表达"全部直连/全部走代理"，无法按站点分流。
+    # 只要站点白名单有效，就统一改走 PAC，否则规则会被静默忽略。
+    if @_hasActiveSiteRules(options)
+      config['mode'] = 'pac_script'
+      config['pacScript'] =
+        mandatory: true
+        data: @getProfilePacScript(profile, meta, options)
+    else if profile.profileType == 'DirectProfile'
       config['mode'] = 'direct'
     else if profile.profileType == 'PacProfile'
       config['mode'] = 'pac_script'
@@ -40,6 +47,14 @@ class SettingsProxyImpl extends ProxyImpl
       chrome.proxy.settings.get {}, @_proxyChangeListener
       return
     )
+  _hasActiveSiteRules: (options) ->
+    return false unless options?
+    return false if options['siteProxyEnabled'] == false
+    rules = options['siteProxyRules']
+    return false unless Array.isArray(rules) and rules.length > 0
+    for rule in rules
+      return true if rule?.site and rule?.profileName
+    false
   _fixedProfileConfig: (profile) ->
     config = {}
     config['mode'] = 'fixed_servers'

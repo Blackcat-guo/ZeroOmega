@@ -25,6 +25,8 @@ generateSHA256 = (text) ->
   )
 
 PROFILETEMPPACKEY = '__tempZeroRuleListPac'
+# 影响站点白名单 PAC 的顶层键；它们变化后必须重新下发代理配置。
+SITE_PROXY_KEYS = ['siteProxyRules', 'siteProxyEnabled', 'siteProxySubresourceEnabled']
 transformValueKeys = ['lastUpdate', 'ruleList', 'pacScript', 'sha256']
 
 generateProfileTempPac = (profile) ->
@@ -472,6 +474,10 @@ class Options
           currentProfileAffected = 'changed'
         @_options[key] = value
       if not currentProfileAffected and @_watchingProfiles[key]
+        currentProfileAffected = 'changed'
+      # 站点白名单不是 profile key，但 Chrome 的 PAC 是静态写入的，
+      # 规则或总开关变化后必须重新下发，否则改动要等到切换 profile 才生效。
+      if not currentProfileAffected and key in SITE_PROXY_KEYS and @_currentProfileName
         currentProfileAffected = 'changed'
     switch currentProfileAffected
       when 'removed'

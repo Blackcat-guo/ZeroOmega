@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const TARGET = process.env.TARGET || 'firefox';
+const TARGET = process.env.TARGET || process.argv[2] || 'firefox';
 const DIST = path.join(ROOT, TARGET === 'chrome' ? 'dist-chrome' : 'dist');
 const problems = [];
 const checks = [];

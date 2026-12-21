@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-chrome/
 release/
+tools/e2e/shots/
 *.log
 .DS_Store

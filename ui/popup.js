@@ -207,7 +207,8 @@
     var url = null;
     try { url = new URL(tab.url || ''); } catch (error) { url = null; }
     if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
-      $('site-host').textContent = (url && url.hostname) || '当前页面';
+      // 非 http(s) 页面（chrome://、扩展页等）没有可代理的站点，不把内部 hostname 当站点展示。
+      $('site-host').textContent = '当前页面';
       $('unsupported').hidden = false;
       return;
     }

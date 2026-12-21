@@ -4,7 +4,7 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
-const TARGET = process.env.TARGET || 'firefox';
+const TARGET = process.env.TARGET || process.argv[2] || 'firefox';
 const DIST = path.join(ROOT, TARGET === 'chrome' ? 'dist-chrome' : 'dist');
 const ZD = process.env.ZERO_DEPENDENCIES || path.join(ROOT, 'vendor/zero-dependencies');
 const { buildLocales } = require('./locales');

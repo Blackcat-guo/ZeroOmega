@@ -160,6 +160,30 @@
     renderTable();
   }
 
+  // 规则也可能被弹窗或另一个选项页改动，监听存储变化后同步视图。
+  function watchExternalChanges() {
+    if (!chrome.storage || !chrome.storage.onChanged) return;
+    chrome.storage.onChanged.addListener(function (changes) {
+      if (changes.siteProxyRules) {
+        state.rules = (changes.siteProxyRules.newValue || []);
+        renderTable();
+      }
+      if (changes.siteProxyEnabled) {
+        state.enabled = changes.siteProxyEnabled.newValue !== false;
+        $('site-proxy-enabled').checked = state.enabled;
+      }
+      if (changes.siteProxySubresourceEnabled) {
+        $('subresource-enabled').checked = changes.siteProxySubresourceEnabled.newValue !== false;
+      }
+      if (changes['+direct'] || changes['+system'] || changes.profiles) {
+        send('getSiteProxyProfiles').then(function (profiles) {
+          state.profiles = profiles || [];
+          renderProfiles();
+        }).catch(function () {});
+      }
+    });
+  }
+
   function resetForm() {
     state.editingId = null;
     $('site').value = '';
@@ -427,6 +451,7 @@
       $('subresource-enabled').checked = results[3] !== false;
       renderProfiles();
       renderTable();
+      watchExternalChanges();
       await loadGeoSpoof();
     } catch (error) {
       setMessage(error.message || '读取配置失败，请打开 ZeroOmega 后台后重试。', 'err');

@@ -34,14 +34,31 @@
 ```bash
 npm install
 npm run build     # 编译 CoffeeScript、打包三个 bundle、生成 dist/
-npm test          # mocha：匹配引擎、Options API、后台分流、UI（jsdom）
+npm test          # mocha：匹配引擎、Options API、后台分流、Chrome PAC 下发、UI（jsdom）
 npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bundle API
 npm run build:chrome   # Chrome MV3 包，输出 dist-chrome/
 npm run verify:chrome  # 校验 dist-chrome/
 npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 ```
 
+`build:chrome` / `verify:chrome` 在 Windows、macOS、Linux 上行为一致（构建脚本读参数或 `TARGET` 环境变量，不依赖 POSIX 的 `TARGET=chrome` 前置赋值）。
+
 依赖库已放在 `vendor/zero-dependencies/`（moment、csso、iframeResizer 等），构建不需要联网。
+
+### 真实 Chrome 端到端验证
+
+`tools/e2e/` 下有一套不依赖测试框架的 E2E 脚本，直接驱动本机 Chrome（headless）加载 `dist-chrome/`，用本地站点与本地 HTTP 代理验证分流是否真的生效：
+
+```bash
+npm run build:chrome
+npm run e2e:chrome   # 16 项检查：PAC 写入、命中走代理、非命中直连、子域名、规则热更新、总开关
+npm run e2e:shots    # 输出 options / popup 多宽度截图到 tools/e2e/shots/
+npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固定
+```
+
+覆盖点：扩展加载、service worker 启动、PAC 写入 `chrome.proxy.settings`、白名单站点经代理转发（由代理侧日志确认）、非白名单站点直连（代理侧无记录）、`coverSubdomain` 多级子域名、新增规则后 PAC 自动刷新且立即生效、总开关关闭后回退直连。
+
+`shots.js` 用 `Target.createTarget` + `Emulation.setDeviceMetricsOverride` 在 380 / 768 / 1280 三种宽度渲染选项页；弹窗在无头 action 窗口里的视口由浏览器给（实测极小），因此另开标签页注入 `chrome.tabs.query` 桩后按 368×600 设计尺寸渲染，两种结果都会落盘。
 
 ## 在 Firefox 中加载
 
@@ -62,6 +79,9 @@ npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 - 桌面 Chrome / Chromium：打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `dist-chrome/`。
 - 手机端：Chrome for Android 官方版目前不提供扩展安装入口；`com.chrome.dev`（Chrome Dev）是否可用取决于该版本是否开启扩展支持。若设置或 `chrome://extensions` 出现扩展入口，可把 `dist-chrome/` 目录导入；若没有入口，需要换用支持 Chrome 扩展的 Chromium 分支（如 Kiwi、Edge Canary 等）。
 - Chrome 版站点规则写入 `chrome.proxy.settings` 的 PAC：命中站点走规则指定的 profile，其他站点回退默认 profile。由于 Chrome 没有 `proxy.onRequest`，第三方子资源继承不会像 Firefox 那样逐请求生效；需要覆盖第三方资源域名时请把对应域名也加入站点规则。
+- Chrome 的 PAC 是**静态写入**的，没有逐请求回调，因此实现上有两处必须特别注意（已修复并有回归测试）：
+  - 当站点白名单有效时，即使当前 profile 是 `DirectProfile` 或 `FixedProfile`，也必须改走 `pac_script` 模式。直接下发 `mode: 'direct'` / `mode: 'fixed_servers'` 会让规则被静默忽略——这两种模式只能表达「全部直连 / 全部走代理」，无法按站点分流。
+  - `siteProxyRules` / `siteProxyEnabled` / `siteProxySubresourceEnabled` 不是 profile key，改动它们不会触发上游 `_setOptions` 的 profile 变更逻辑。已显式监听这三个 key，变化后重新下发 PAC，否则新增规则要等切换 profile 才生效。
 
 ## 使用
 
@@ -97,6 +117,7 @@ npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 - `build/`：构建脚本（`build.js`）、PO 转 messages.json（`locales.js`）、产物校验（`validate.js`）。
 - `vendor/zero-dependencies/`：构建所需的第三方库副本。
 - `test/`：mocha 单元/集成测试与 jsdom UI 测试。
+- `tools/e2e/`：真实 Chrome 的 E2E 驱动（`run.js`）、本地站点与代理（`server.js`、`proxy.js`）、截图脚本（`shots.js`）。
 - `dist/`：Firefox 构建产物。
 - `dist-chrome/`：Chrome MV3 构建产物。
 
@@ -108,6 +129,7 @@ npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
   - `siteProxyRules` 持久化与 CRUD API（schemaVersion 3）。
   - Firefox `proxy.onRequest` 白名单优先分流。
   - Chrome MV3 构建目标，站点规则包装进 PAC（`_wrapSiteProxyPac`）。
+  - Chrome 端 PAC 下发修正：有效站点规则存在时统一走 `pac_script`（不再被 `direct` / `fixed_servers` 吞掉）；`siteProxyRules` / `siteProxyEnabled` / `siteProxySubresourceEnabled` 变化后自动重新下发 PAC。
   - `siteProxyEnabled` 总开关，在 `FirefoxProxyImpl` 与 `ListenerProxyImpl` 两端门控白名单。
   - 选项页规则搜索、JSON 导入导出与 v2rayNG 本地代理预设。
   - 自包含弹窗/选项页与 PO→messages.json 本地化转换。
