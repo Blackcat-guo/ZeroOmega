@@ -2,11 +2,14 @@
   "name": "zeroomega-siteproxy-fork",
   "version": "0.1.0",
   "private": true,
-  "description": "ZeroOmega 二创：站点代理白名单（Firefox）",
+  "description": "ZeroOmega 二创：站点代理白名单（Firefox / Chrome）",
   "scripts": {
     "build": "node build/build.js",
     "verify": "node build/validate.js",
-    "test": "mocha --require coffee-script/register --require test/_setup.cjs test/*.coffee"
+    "test": "mocha --require coffee-script/register --require test/_setup.cjs test/*.coffee",
+    "build:chrome": "TARGET=chrome node build/build.js",
+    "verify:chrome": "TARGET=chrome node build/validate.js",
+    "package:chrome": "npm run build:chrome && npm run verify:chrome && cd dist-chrome && zip -qr ../ZeroOmega-Chrome-Mobile.zip ."
   },
   "devDependencies": {
     "browserify": "17.0.0",

@@ -4,7 +4,8 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
-const DIST = path.join(ROOT, 'dist');
+const TARGET = process.env.TARGET || 'firefox';
+const DIST = path.join(ROOT, TARGET === 'chrome' ? 'dist-chrome' : 'dist');
 const ZD = process.env.ZERO_DEPENDENCIES || path.join(ROOT, 'vendor/zero-dependencies');
 const { buildLocales } = require('./locales');
 
@@ -65,7 +66,8 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
       copyFile(path.join(overlay,f), path.join(DIST,f));
     }
     // manifest
-    const mf = JSON.parse(fs.readFileSync(path.join(overlay,'manifest-firefox.json'),'utf8'));
+    const manifestFile = TARGET === 'chrome' ? 'manifest-chrome.json' : 'manifest-firefox.json';
+    const mf = JSON.parse(fs.readFileSync(path.join(overlay, manifestFile),'utf8'));
     mf.permissions = (mf.permissions||[]).filter(p => p !== 'downloads');
     fs.writeFileSync(path.join(DIST,'manifest.json'), JSON.stringify(mf, null, 2));
 
@@ -94,7 +96,7 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     copyFile(path.join(ROOT,'ui/geospoof-content.js'), path.join(DIST,'geospoof-content.js'));
     copyFile(path.join(ROOT,'ui/geospoof-page.js'), path.join(DIST,'geospoof-page.js'));
 
-    console.log('\nBUILD OK ->', DIST);
+    console.log('\nBUILD OK (' + TARGET + ') ->', DIST);
   } catch (e) {
     console.error('BUILD FAILED:', e && e.message);
     console.error(e && e.stack);

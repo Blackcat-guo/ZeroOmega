@@ -4,7 +4,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const DIST = path.join(ROOT, 'dist');
+const TARGET = process.env.TARGET || 'firefox';
+const DIST = path.join(ROOT, TARGET === 'chrome' ? 'dist-chrome' : 'dist');
 const problems = [];
 const checks = [];
 
@@ -39,10 +40,16 @@ check(typeof popup === 'string' && exists(popup), 'action.default_popup resolves
 const optionsPage = manifest.options_ui && manifest.options_ui.page;
 check(typeof optionsPage === 'string' && exists(optionsPage), 'options_ui.page resolves');
 
-const backgroundScripts = manifest.background && manifest.background.scripts;
-check(Array.isArray(backgroundScripts) && backgroundScripts.length > 0, 'background.scripts is non-empty');
-for (const script of backgroundScripts || []) {
-  check(exists(script), 'background script exists: ' + script);
+if (TARGET === 'chrome') {
+  const worker = manifest.background && manifest.background.service_worker;
+  check(typeof worker === 'string' && worker.length > 0, 'background.service_worker is present');
+  check(exists(worker || ''), 'background service worker exists: ' + worker);
+} else {
+  const backgroundScripts = manifest.background && manifest.background.scripts;
+  check(Array.isArray(backgroundScripts) && backgroundScripts.length > 0, 'background.scripts is non-empty');
+  for (const script of backgroundScripts || []) {
+    check(exists(script), 'background script exists: ' + script);
+  }
 }
 
 for (const [size, iconPath] of Object.entries(manifest.icons || {})) {
@@ -50,13 +57,21 @@ for (const [size, iconPath] of Object.entries(manifest.icons || {})) {
 }
 
 const permissions = manifest.permissions || [];
-for (const permission of ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestBlocking']) {
+const requiredPermissions = TARGET === 'chrome'
+  ? ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestAuthProvider']
+  : ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestBlocking'];
+for (const permission of requiredPermissions) {
   check(permissions.includes(permission), 'permission present: ' + permission);
 }
 check((manifest.host_permissions || []).includes('<all_urls>'), 'host permission <all_urls>');
 
-const gecko = manifest.browser_specific_settings && manifest.browser_specific_settings.gecko;
-check(!!gecko && typeof gecko.id === 'string' && /^[^@]+@[^@]+$/.test(gecko.id), 'gecko id is email-like');
+if (TARGET === 'chrome') {
+  check(!manifest.browser_specific_settings, 'chrome manifest has no browser_specific_settings');
+  check(manifest.background && manifest.background.type === 'module', 'chrome background is a module service worker');
+} else {
+  const gecko = manifest.browser_specific_settings && manifest.browser_specific_settings.gecko;
+  check(!!gecko && typeof gecko.id === 'string' && /^[^@]+@[^@]+$/.test(gecko.id), 'gecko id is email-like');
+}
 
 const defaultLocale = manifest.default_locale;
 const localeDir = path.join(DIST, '_locales', String(defaultLocale || ''));
@@ -129,7 +144,7 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-console.log('VALIDATE OK: ' + checks.length + ' checks passed');
+console.log('VALIDATE OK (' + TARGET + '): ' + checks.length + ' checks passed');
 console.log('  manifest: MV' + manifest.manifest_version + ' ' + manifest.version + ' (' + manifest.name + ')');
 console.log('  locales: ' + fs.readdirSync(path.join(DIST, '_locales')).length + ' (default ' + defaultLocale + ')');
 console.log('  popup: ' + popup + ', options: ' + optionsPage);

@@ -1,6 +1,6 @@
-# ZeroOmega 站点代理版（Firefox 二创）
+# ZeroOmega 站点代理版（Firefox / Chrome 二创）
 
-在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的 Firefox 扩展：为指定网站及其子链接单独选择代理，并集成位置伪装与性能优化。
+在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的浏览器扩展：为指定网站及其子链接单独选择代理，并集成位置伪装与性能优化。
 
 本仓库：<https://github.com/Blackcat-guo/ZeroOmega>
 
@@ -26,6 +26,7 @@
 
 - 桌面 Firefox 112+（Manifest V3，`browser.proxy`）。
 - Firefox for Android 120+（已在 manifest 声明 `gecko_android.strict_min_version = 120.0`）。
+- Chrome / Chromium 120+（Manifest V3；Chrome 版通过 PAC 实现站点规则）。
 - 构建需要 Node.js 18+ 与 npm。
 
 ## 构建与测试
@@ -35,6 +36,9 @@ npm install
 npm run build     # 编译 CoffeeScript、打包三个 bundle、生成 dist/
 npm test          # mocha：匹配引擎、Options API、后台分流、UI（jsdom）
 npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bundle API
+npm run build:chrome   # Chrome MV3 包，输出 dist-chrome/
+npm run verify:chrome  # 校验 dist-chrome/
+npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 ```
 
 依赖库已放在 `vendor/zero-dependencies/`（moment、csso、iframeResizer 等），构建不需要联网。
@@ -52,6 +56,12 @@ npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bund
 - ZeroOmega 3.5.2 在 AMO 上标记为兼容 Firefox for Android 120+。Android 端支持 `browser.proxy.onRequest`，但不支持 `browser.proxy.settings`（调用会抛异常），因此扩展会自动回退到 `ListenerProxyImpl`。
 - 本二创已把站点代理白名单同时接入 `FirefoxProxyImpl`（桌面）与 `ListenerProxyImpl`（Android 实际使用的实现），两端分流行为一致。
 - 手机版 Firefox 无法通过 `about:debugging` 临时载入：稳定版只允许安装 AMO 签名的扩展。要在手机上使用，需要先把本扩展提交 AMO 签名（unlisted 渠道即可），再在 Firefox for Android 的扩展页安装；开发调试可用 `web-ext run --target=firefox-android`（需 adb 与 Nightly/调试版）。
+
+## 在 Chrome 中加载
+
+- 桌面 Chrome / Chromium：打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `dist-chrome/`。
+- 手机端：Chrome for Android 官方版目前不提供扩展安装入口；`com.chrome.dev`（Chrome Dev）是否可用取决于该版本是否开启扩展支持。若设置或 `chrome://extensions` 出现扩展入口，可把 `dist-chrome/` 目录导入；若没有入口，需要换用支持 Chrome 扩展的 Chromium 分支（如 Kiwi、Edge Canary 等）。
+- Chrome 版站点规则写入 `chrome.proxy.settings` 的 PAC：命中站点走规则指定的 profile，其他站点回退默认 profile。由于 Chrome 没有 `proxy.onRequest`，第三方子资源继承不会像 Firefox 那样逐请求生效；需要覆盖第三方资源域名时请把对应域名也加入站点规则。
 
 ## 使用
 
@@ -87,7 +97,8 @@ npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bund
 - `build/`：构建脚本（`build.js`）、PO 转 messages.json（`locales.js`）、产物校验（`validate.js`）。
 - `vendor/zero-dependencies/`：构建所需的第三方库副本。
 - `test/`：mocha 单元/集成测试与 jsdom UI 测试。
-- `dist/`：构建产物（已加载目录）。
+- `dist/`：Firefox 构建产物。
+- `dist-chrome/`：Chrome MV3 构建产物。
 
 ## 与上游的关系
 
@@ -96,6 +107,7 @@ npm run verify    # 校验 dist/manifest.json、本地化、页面引用与 bund
   - `OmegaPac.SiteProxy` 匹配引擎。
   - `siteProxyRules` 持久化与 CRUD API（schemaVersion 3）。
   - Firefox `proxy.onRequest` 白名单优先分流。
+  - Chrome MV3 构建目标，站点规则包装进 PAC（`_wrapSiteProxyPac`）。
   - `siteProxyEnabled` 总开关，在 `FirefoxProxyImpl` 与 `ListenerProxyImpl` 两端门控白名单。
   - 选项页规则搜索、JSON 导入导出与 v2rayNG 本地代理预设。
   - 自包含弹窗/选项页与 PO→messages.json 本地化转换。
