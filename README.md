@@ -1,27 +1,38 @@
-# ZeroOmega 站点代理版（Firefox / Chrome 二创）
+# ZeroOmega 站点代理 + 位置伪装（Firefox / Chrome 二创）
 
-在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的浏览器扩展：为指定网站及其子链接单独选择代理，并集成位置伪装与性能优化。
+在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的浏览器扩展：为指定网站及其子链接单独选择代理，并把地理位置、时区、语言等信号对齐到同一地区。原本分属两个插件的功能已合并为一个。
 
 本仓库：<https://github.com/Blackcat-guo/ZeroOmega>
 
 ## 功能
 
+选项页采用左侧导航 + 右侧内容布局，分为「代理」「位置」「其他」三组。
+
+### 代理
+
 - **站点代理白名单**：在弹窗里为当前站点选择代理，一条规则即可覆盖该站点。
-- **代理管理**：选项页可直接新建 / 编辑 / 删除代理（HTTP、HTTPS、SOCKS4、SOCKS5），并切换全局代理；删除代理时会连带清理引用它的站点规则。
+- **代理服务器**：选项页可直接新建 / 编辑 / 删除代理（HTTP、HTTPS、SOCKS4、SOCKS5），可配置不走代理的地址列表；删除代理时会连带清理引用它的站点规则。
+- **全局代理**：没有命中站点规则时使用的代理；切换 `system` 会把代理控制权交还浏览器，此时站点规则不生效，界面会直接提示。
 - **子链接覆盖**：
   - 勾选「覆盖子域名」：规则对 `*.example.com` 生效（含 `example.com` 本身）。
   - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
 - **子资源继承代理（可开关）**：访问已命中白名单的网站时，其引用的第三方脚本、样式、图片等子资源自动沿用该页面命中的代理；关闭后子资源按自身域名重新匹配规则。每条规则还可单独设 `subresource: false` 退出继承。
-- **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 默认代理。命中白名单的请求不会被其他规则覆盖。
-- **位置与时区伪装（GeoSpoof）**：选项页设置经纬度、精度、时区偏移后，网页读取 `navigator.geolocation`、`Date.prototype.getTimezoneOffset`、`Intl.DateTimeFormat` 时返回伪装值；可随时关闭或清除。
-- **苹果风格界面**：弹窗与选项页采用 Apple HIG 风格（毛玻璃、圆角卡片、分段控件、iOS 开关、系统字体与深浅色自适应）。
+- **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 全局代理。命中白名单的请求不会被其他规则覆盖。
 - **运行时性能**：白名单匹配结果带容量上限（2048）的 LRU 决策缓存，配置变更或开关切换时自动失效，避免每个请求重复遍历规则与正则。
-- **管理页**：选项页可添加、编辑、删除规则，查看全部站点代理配置。
-- **白名单总开关**：选项页可一键停用全部站点代理规则，所有请求回到默认代理链。
+
+### 位置与信号伪装
+
+- **位置与时区伪装**：设置经纬度、精度、时区偏移后，覆盖 `navigator.geolocation`（含 `watchPosition`）、`navigator.permissions.query`、`Date` 的本地时间 getter/setter、`Date.prototype.getTimezoneOffset`、`Intl.DateTimeFormat` 及其 `resolvedOptions().timeZone`。
+- **语言伪装（可选）**：同时改写 `navigator.language` / `navigator.languages`、各 `Intl` 构造器的默认区域与 `resolvedOptions().locale`，以及 `Accept-Language` 请求头（通过 `declarativeNetRequest` 动态规则下发，保证脚本层与网络层一致，不会自相矛盾）。
+- **Worker 内同样伪装**：把时区与语言注入 `Worker` / `SharedWorker` 作用域，避免 worker 里的 `Date` 暴露真实时区。
+- **限制 WebRTC 泄露**：把 `RTCPeerConnection` 的 `iceTransportPolicy` 固定为 `relay`，不暴露 host 候选。
+- **反指纹加固**：被覆盖的函数 `toString()` 返回 `[native code]`，与原生函数无法区分。
+
+### 其他
+
+- **苹果风格界面**：毛玻璃、圆角卡片、iOS 开关、分段控件、系统字体与深浅色自适应。
+- **导入 / 导出**：全部配置（代理、站点规则、位置与信号伪装）可导出为 JSON，也可粘贴导入；重复与无效项自动跳过。
 - **规则搜索**：按站点、代理或子路径即时过滤规则表。
-- **导入 / 导出**：规则可导出为 JSON 备份，也可粘贴 JSON 批量导入；重复与无效项自动跳过。
-- **v2rayNG 预设**：一键添加指向本机 `127.0.0.1:10809`（HTTP）或 `127.0.0.1:10808`（SOCKS5）的 FixedProfile。
-- **深浅色界面**：弹窗与选项页自动跟随系统主题。
 
 ## 环境要求
 
@@ -54,6 +65,7 @@ npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 npm run build:chrome
 npm run e2e:chrome   # 16 项检查：PAC 写入、命中走代理、非命中直连、子域名、规则热更新、总开关
 npm run e2e:setup    # 13 项检查：全新安装 → 界面填代理 → 选全局代理 → 加规则 → 真实分流
+npm run e2e:spoof    # 14 项检查：侧栏导航、时区/语言/Geolocation/权限/反指纹、Accept-Language、弹窗宽度
 npm run e2e:shots    # 输出 options / popup 多宽度截图到 tools/e2e/shots/
 npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固定
 ```
@@ -112,16 +124,14 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 | `example.com`，子路径 `/news/*` | `example.com/news/a/b`，不匹配 `/newsx` |
 | 勾选子域名 + 子路径 `/docs/*` | `a.example.com/docs/x`，不匹配 `a.example.com/blog` |
 
-## 配合 v2rayNG（Android）
+## 配合本机代理客户端（Android）
 
-扩展只决定「哪些站点走哪个代理」，v2rayNG 负责代理链路本身，两者通过本机端口衔接：
+扩展只决定「哪些站点走哪个代理」，代理链路本身由 v2rayNG / Clash / Sing-box 等客户端负责，两者通过本机端口衔接：
 
-1. 在 v2rayNG 中确认本地监听端口已开启（默认 SOCKS5 `10808`、HTTP `10809`），并让内核保持运行。
-2. 打开扩展选项页，点「添加 v2rayNG HTTP」或「添加 v2rayNG SOCKS5」，生成指向 `127.0.0.1` 的 FixedProfile。
-3. 为需要代理的站点添加规则，目标代理选刚生成的预设；其余站点保持 `direct` 或默认代理。
-4. 如果 v2rayNG 以 VPN 方式接管了 Firefox 的全部流量，系统层路由会先于扩展生效，扩展里的 `direct` 规则可能无法绕过 VPN。此时请在 v2rayNG 的分应用代理中排除 Firefox，或按当前版本能力关闭 VPN、仅保留本地端口。
-
-预设端口取自 v2rayNG 默认值；若你在 v2rayNG 里改过端口，请直接编辑生成的 profile，或手动新建 FixedProfile。
+1. 在客户端里确认本地监听端口已开启（例如 SOCKS5 `10808`、HTTP `10809`，或 Clash 的 `7890`），并保持内核运行。
+2. 打开扩展选项页 →「代理服务器」，按实际端口新建一个代理（例如 SOCKS5 `127.0.0.1:10808`）。
+3. 为需要代理的站点添加规则，目标代理选刚建的代理；其余站点由「常规」里的全局代理决定。
+4. 如果客户端以 VPN 方式接管了全部流量，系统层路由会先于扩展生效，扩展里的 `direct` 规则可能无法绕过 VPN。此时请在客户端的「分应用代理」中排除浏览器，或按当前版本能力关闭 VPN、仅保留本地端口。
 
 ## 目录
 
@@ -144,7 +154,7 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
   - Chrome MV3 构建目标，站点规则包装进 PAC（`_wrapSiteProxyPac`）。
   - Chrome 端 PAC 下发修正：有效站点规则存在时统一走 `pac_script`（不再被 `direct` / `fixed_servers` 吞掉）；`siteProxyRules` / `siteProxyEnabled` / `siteProxySubresourceEnabled` 变化后自动重新下发 PAC。
   - `siteProxyEnabled` 总开关，在 `FirefoxProxyImpl` 与 `ListenerProxyImpl` 两端门控白名单。
-  - 选项页规则搜索、JSON 导入导出与 v2rayNG 本地代理预设。
+  - 选项页规则搜索、全量配置导入导出与左侧导航布局。
   - 自包含弹窗/选项页与 PO→messages.json 本地化转换。
   - jsdom UI 测试、构建校验与可复现的构建依赖。
 

@@ -455,8 +455,65 @@ zeroBackground = (zeroStorage, opts) ->
         chrome.storage.sync.clear(),
         chrome.storage.local.clear()
       ])
+  # Accept-Language 只能由网络层改写，页面脚本改不了。
+  # MV3 用 declarativeNetRequest 的动态规则实现，规则 id 固定便于覆盖。
+  acceptLanguageRuleId = 9001
+  setAcceptLanguage = (cfg) ->
+    return Promise.resolve() unless chrome?.declarativeNetRequest?
+    enabled = !!(cfg and cfg.enabled and cfg.locale)
+    clear = ->
+      chrome.declarativeNetRequest.updateDynamicRules(
+        removeRuleIds: [acceptLanguageRuleId]).catch(->)
+    unless enabled
+      return clear()
+    primary = String(cfg.locale).split('-')[0]
+    value = if primary and primary != cfg.locale
+      "#{cfg.locale},#{primary};q=0.9"
+    else
+      String(cfg.locale)
+    chrome.declarativeNetRequest.updateDynamicRules(
+      removeRuleIds: [acceptLanguageRuleId]
+      addRules: [{
+        id: acceptLanguageRuleId
+        priority: 1
+        action:
+          type: 'modifyHeaders'
+          requestHeaders: [{
+            header: 'accept-language'
+            operation: 'set'
+            value: value
+          }]
+        condition:
+          urlFilter: '*'
+          resourceTypes: ['main_frame', 'sub_frame', 'xmlhttprequest',
+            'script', 'stylesheet', 'image', 'font', 'media', 'other']
+      }]
+    ).catch((err) ->
+      Log.error('setAcceptLanguage ==>', err)
+    )
+
+  # 配置可能来自选项页、导入或另一标签页，统一在后台跟随存储变化下发，
+  # 避免每个页面都发一条消息、也避免漏掉非选项页的改动。
+  options.ready.then ->
+    applyAcceptLanguage = (cfg) ->
+      setAcceptLanguage(
+        enabled: !!(cfg and cfg.localeEnabled and cfg.locale)
+        locale: if cfg then cfg.locale else ''
+      )
+    applyAcceptLanguage(options.getAll()['signalSpoof'])
+    options.watch (changes) ->
+      return unless changes and changes['signalSpoof']
+      applyAcceptLanguage(changes['signalSpoof'])
+
   chrome.runtime.onMessage.addListener (request, sender, respond) ->
     return unless request and request.method
+    if request.method == 'setAcceptLanguage'
+      options.ready.then(-> setAcceptLanguage(request.args?[0])).then(->
+        respond(result: true)
+      ).catch((error) ->
+        respond(error: encodeError(error))
+      )
+      return true
     options.ready.then ->
       if request.method == 'resetAllOptions'
         target = globalThis

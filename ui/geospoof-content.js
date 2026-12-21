@@ -1,7 +1,14 @@
 'use strict';
-/* ZeroOmega 地理位置 + 时区伪装（隔离世界 content script） */
+/* 位置 / 时区 / 语言伪装：隔离世界 content script。
+   负责读配置、把配置交给主世界脚本，并把语言注入到请求头。 */
 (function () {
-  var DEF = { enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0 };
+  var DEF = {
+    enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0,
+    localeEnabled: false, locale: '',
+    workerEnabled: true, webrtcEnabled: false, antiFingerprint: true
+  };
+  var CONFIG_ID = 'zeroomega-geo-config';
+  var INJECT_FLAG = 'data-zeroomega-geo-injected';
 
   function toNum(v, d) {
     var n = Number(v);
@@ -15,19 +22,17 @@
       lat: toNum(raw.lat, DEF.lat),
       lng: toNum(raw.lng, DEF.lng),
       accuracy: toNum(raw.accuracy, DEF.accuracy),
-      tzOffset: toNum(raw.tzOffset, DEF.tzOffset)
+      tzOffset: toNum(raw.tzOffset, DEF.tzOffset),
+      localeEnabled: raw.localeEnabled === true,
+      locale: typeof raw.locale === 'string' ? raw.locale : '',
+      workerEnabled: raw.workerEnabled !== false,
+      webrtcEnabled: raw.webrtcEnabled === true,
+      antiFingerprint: raw.antiFingerprint !== false
     };
   }
 
-  // 优先读取页面中已有的 #zeroomega-geo-config；没有则返回 null。
-  function readDomConfig() {
-    var el = document.getElementById('zeroomega-geo-config');
-    if (!el || !el.textContent) return null;
-    try {
-      return normalize(JSON.parse(el.textContent));
-    } catch (e) {
-      return null;
-    }
+  function isActive(cfg) {
+    return cfg && (cfg.enabled === true || cfg.localeEnabled === true);
   }
 
   function getRuntime() {
@@ -40,49 +45,60 @@
     return null;
   }
 
-  function apply(cfg, rt) {
-    if (!cfg.enabled || !rt || typeof rt.getURL !== 'function') return;
-    // 写入配置节点，主世界脚本启动时读取
-    var el = document.getElementById('zeroomega-geo-config');
+  // 按主语言回退：zh-CN -> zh
+  function primaryLanguage(tag) {
+    if (!tag) return '';
+    var dash = tag.indexOf('-');
+    return dash > 0 ? tag.slice(0, dash) : tag;
+  }
+
+  function inject(cfg, rt) {
+    if (!isActive(cfg) || !rt || typeof rt.getURL !== 'function') return;
+    // 同一个文档只注入一次，避免重复覆盖导致的性能与行为叠加。
+    if (document.documentElement.hasAttribute(INJECT_FLAG)) return;
+
+    var el = document.getElementById(CONFIG_ID);
     if (!el) {
       el = document.createElement('script');
-      el.id = 'zeroomega-geo-config';
+      el.id = CONFIG_ID;
       el.type = 'application/json';
       (document.documentElement || document).appendChild(el);
     }
     el.textContent = JSON.stringify(cfg);
 
-    // 以 web_accessible_resources 外链方式注入，规避页面 CSP 对内联脚本的限制
     var script = document.createElement('script');
     script.src = rt.getURL('geospoof-page.js');
-    script.setAttribute('data-zeroomega-geo', '1');
+    script.setAttribute(INJECT_FLAG, '1');
     script.onload = function () {
       if (script.parentNode) script.parentNode.removeChild(script);
     };
     (document.documentElement || document).appendChild(script);
+    document.documentElement.setAttribute(INJECT_FLAG, '1');
   }
 
-  var cfg = readDomConfig();
   var rt = getRuntime();
-  if (cfg) {
-    apply(cfg, rt);
-    return;
-  }
   if (!rt || typeof rt.sendMessage !== 'function') return;
 
-  // 通过后台 Options API 获取配置
+  // 一次消息往返拿到位置与信号两份配置，避免两个独立请求。
   try {
-    var result = rt.sendMessage({ method: 'getGeoSpoofConfig' });
-    if (result && typeof result.then === 'function') {
-      result.then(function (resp) {
-        var data = resp && resp.result ? resp.result : resp;
-        apply(normalize(data), rt);
-      }).catch(function () {});
-    } else if (typeof rt.sendMessage === 'function') {
-      rt.sendMessage({ method: 'getGeoSpoofConfig' }, function (resp) {
-        var data = resp && resp.result ? resp.result : resp;
-        apply(normalize(data), rt);
-      });
+    var pending = rt.sendMessage({ method: 'getSpoofConfig' }, function (resp) {
+      var data = resp && resp.result ? resp.result : resp;
+      if (!data) return;
+      inject(normalize({
+        enabled: data.geo ? data.geo.enabled : false,
+        lat: data.geo ? data.geo.lat : 0,
+        lng: data.geo ? data.geo.lng : 0,
+        accuracy: data.geo ? data.geo.accuracy : 10,
+        tzOffset: data.geo ? data.geo.tzOffset : 0,
+        localeEnabled: data.signals ? data.signals.localeEnabled : false,
+        locale: data.signals ? data.signals.locale : '',
+        workerEnabled: data.signals ? data.signals.workerEnabled : true,
+        webrtcEnabled: data.signals ? data.signals.webrtcEnabled : false,
+        antiFingerprint: data.signals ? data.signals.antiFingerprint : true
+      }), rt);
+    });
+    if (pending && typeof pending.then === 'function') {
+      pending.catch(function () {});
     }
   } catch (e) {}
 })();

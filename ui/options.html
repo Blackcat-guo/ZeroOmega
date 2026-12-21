@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>站点代理白名单 · ZeroOmega</title>
+<title>ZeroOmega · 站点代理与位置伪装</title>
 <style>
   :root {
     color-scheme: light dark;
     --bg: #f5f5f7;
     --bg-elev: rgba(255, 255, 255, .78);
+    --bg-solid: #ffffff;
     --card-border: rgba(0, 0, 0, .06);
     --fg: #1d1d1f;
     --fg-secondary: #6e6e73;
@@ -18,16 +19,19 @@
     --on-blue: #ffffff;
     --green: #34c759;
     --red: #ff3b30;
+    --orange: #ff9500;
     --fill: rgba(120, 120, 128, .16);
     --fill-soft: rgba(120, 120, 128, .08);
     --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .05);
     --shadow-soft: 0 1px 2px rgba(0, 0, 0, .04);
     --blur: blur(20px) saturate(180%);
+    --nav-w: 232px;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #1c1c1e;
       --bg-elev: rgba(44, 44, 46, .78);
+      --bg-solid: #2c2c2e;
       --card-border: rgba(255, 255, 255, .08);
       --fg: #f5f5f7;
       --fg-secondary: #a1a1a6;
@@ -36,6 +40,7 @@
       --blue: #0a84ff;
       --green: #30d158;
       --red: #ff453a;
+      --orange: #ff9f0a;
       --fill: rgba(120, 120, 128, .32);
       --fill-soft: rgba(120, 120, 128, .18);
       --shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 8px 24px rgba(0, 0, 0, .4);
@@ -43,9 +48,9 @@
     }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; }
+  html, body { margin: 0; padding: 0; height: 100%; }
   body {
-    min-height: 100vh;
+    display: flex;
     background: var(--bg);
     color: var(--fg);
     font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
@@ -53,22 +58,68 @@
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
-  .page { max-width: 920px; margin: 0 auto; padding: 32px 24px 56px; }
 
-  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
-  .page-head h1 { margin: 0; font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -.03em; }
-  .page-head p { margin: 8px 0 0; max-width: 56ch; font-size: 14px; color: var(--fg-secondary); }
-  .chip {
-    display: inline-block;
-    flex: none;
-    padding: 4px 12px;
-    border-radius: 999px;
-    background: rgba(0, 122, 255, .12);
-    color: var(--blue);
-    font-size: 13px;
-    font-weight: 600;
-    white-space: nowrap;
+  /* ---------- 左侧导航 ---------- */
+  .sidebar {
+    flex: 0 0 var(--nav-w);
+    width: var(--nav-w);
+    height: 100vh;
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 22px 12px 16px;
+    border-right: 1px solid var(--line);
+    background: var(--bg-elev);
+    -webkit-backdrop-filter: var(--blur);
+    backdrop-filter: var(--blur);
   }
+  .brand { padding: 0 10px 18px; }
+  .brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
+  .brand p { margin: 4px 0 0; font-size: 11.5px; color: var(--fg-tertiary); }
+
+  .nav { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; overflow-y: auto; }
+  .nav-group { margin: 14px 10px 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--fg-tertiary); text-transform: uppercase; }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 9px;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    font-size: 13.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color .12s ease, color .12s ease;
+  }
+  .nav-item:hover { background: var(--fill-soft); }
+  .nav-item[aria-current="page"] { background: var(--blue); color: var(--on-blue); font-weight: 600; }
+  .nav-item[aria-current="page"] .nav-badge { background: rgba(255, 255, 255, .24); color: var(--on-blue); }
+  .nav-item .nav-icon { flex: none; width: 16px; height: 16px; display: block; }
+  .nav-item .nav-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-badge {
+    flex: none;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--fill);
+    color: var(--fg-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .sidebar-foot { flex: none; padding: 10px; font-size: 11px; color: var(--fg-tertiary); border-top: 1px solid var(--line); }
+
+  /* ---------- 右侧内容 ---------- */
+  .content { flex: 1 1 auto; min-width: 0; height: 100vh; overflow-y: auto; }
+  .pane { max-width: 860px; margin: 0 auto; padding: 32px 28px 64px; }
+  .pane[hidden] { display: none !important; }
+  .pane-head { margin-bottom: 22px; }
+  .pane-head h2 { margin: 0; font-size: 26px; line-height: 1.2; font-weight: 700; letter-spacing: -.025em; }
+  .pane-head p { margin: 8px 0 0; max-width: 60ch; font-size: 13.5px; color: var(--fg-secondary); }
 
   .card {
     background: var(--bg-elev);
@@ -80,12 +131,12 @@
     -webkit-backdrop-filter: var(--blur);
     backdrop-filter: var(--blur);
   }
-  .card h2 { margin: 0 0 14px; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+  .card h3 { margin: 0 0 14px; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+  .card h4 { margin: 18px 0 10px; font-size: 13px; font-weight: 600; color: var(--fg-secondary); }
 
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .grid.form-grid { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
   .grid .field { margin-bottom: 0; }
-  .geo-grid { margin-top: 16px; }
 
   .field { display: block; margin-bottom: 14px; font-size: 12px; color: var(--fg-secondary); }
   .field > span { display: block; margin-bottom: 6px; font-weight: 500; }
@@ -102,7 +153,7 @@
     font-size: 15px;
     -webkit-appearance: none;
     appearance: none;
-    transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+    transition: border-color .15s ease, box-shadow .15s ease;
   }
   textarea { height: auto; min-height: 84px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
   input::placeholder, textarea::placeholder { color: var(--fg-tertiary); }
@@ -127,7 +178,7 @@
     pointer-events: none;
   }
 
-  /* iOS 风格开关：原生 checkbox 仍可聚焦、可被读屏识别 */
+  /* iOS 风格开关 */
   .switch {
     display: flex;
     align-items: flex-start;
@@ -171,21 +222,16 @@
     box-shadow: 0 3px 8px rgba(0, 0, 0, .15), 0 1px 1px rgba(0, 0, 0, .16);
     transition: transform .25s cubic-bezier(.2, .8, .2, 1);
   }
-  .switch .track::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
-    opacity: 0;
-    transition: opacity .25s ease;
-  }
   .switch > input:checked + .track { background: var(--green); }
   .switch > input:checked + .track::before { transform: translateX(20px); }
-  .switch > input:checked + .track::after { opacity: 1; }
   .switch > input:focus-visible + .track { outline: 3px solid rgba(0, 122, 255, .35); outline-offset: 2px; }
   .switch-text { padding-top: 4px; font-size: 14px; line-height: 1.4; }
   .switch-sub { display: block; margin-top: 2px; font-size: 12px; color: var(--fg-secondary); }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .switch-row:last-child { border-bottom: 0; }
+  .switch-row .switch { flex: 1 1 auto; }
+  .switch-row .switch .track { order: 2; margin-left: auto; }
+  .switch-row .switch .switch-text { order: 1; }
 
   .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
   button {
@@ -213,6 +259,7 @@
   button.primary:hover:not(:disabled) { filter: brightness(1.06); }
   button.danger { color: var(--red); }
   button.small { padding: 4px 10px; font-size: 12px; border-radius: 8px; }
+  button.ghost { border-color: transparent; background: none; color: var(--blue); padding: 4px 6px; }
 
   .msg { margin: 0; font-size: 12px; color: var(--fg-secondary); }
   .msg:empty { display: none; }
@@ -226,7 +273,7 @@
     border-radius: 12px;
     background: var(--bg-elev);
   }
-  table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 13.5px; }
+  table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 13.5px; }
   th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th {
     color: var(--fg-secondary);
@@ -238,25 +285,16 @@
   tbody tr:last-child td { border-bottom: 0; }
   tbody tr:hover td { background: var(--fill-soft); }
   td.site { font-weight: 600; overflow-wrap: anywhere; }
-  td.paths code { font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
+  td.paths code, td.mono code { font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
   td.actions { white-space: nowrap; }
   td.actions button + button { margin-left: 6px; }
-  .badge {
-    display: inline-block;
-    margin-left: 6px;
-    padding: 0 8px;
-    border-radius: 999px;
-    background: rgba(0, 122, 255, .12);
-    color: var(--blue);
-    font-size: 11px;
-    font-weight: 600;
-    vertical-align: 1px;
-  }
+
   .empty { margin: 8px 0 0; color: var(--fg-secondary); font-size: 13px; }
   .footnote { margin: 10px 0 0; color: var(--fg-secondary); font-size: 12.5px; }
   .footnote code { font-size: 12px; }
-  .profile-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
-  .profile-list:empty { display: none; }
+
+  .profile-list, .rule-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
+  .profile-list:empty, .rule-list:empty { display: none; }
   .profile-item {
     display: flex;
     align-items: center;
@@ -269,195 +307,388 @@
   }
   .profile-item .pname { font-weight: 600; overflow-wrap: anywhere; }
   .profile-item .paddr { color: var(--fg-secondary); font-size: 12.5px; overflow-wrap: anywhere; }
-  .profile-item .pbuiltin {
+  .profile-item .pbuiltin, .profile-item .pactive {
     padding: 0 8px;
     border-radius: 999px;
-    background: var(--fill-soft);
-    color: var(--fg-secondary);
     font-size: 11px;
     font-weight: 600;
   }
+  .profile-item .pbuiltin { background: var(--fill-soft); color: var(--fg-secondary); }
+  .profile-item .pactive { background: rgba(52, 199, 89, .16); color: var(--green); }
   .profile-item .pactions { margin-left: auto; display: flex; gap: 6px; flex: none; }
+
+  .chip {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(0, 122, 255, .12);
+    color: var(--blue);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .chip.warn { background: rgba(255, 149, 0, .16); color: var(--orange); }
+  .chip.ok { background: rgba(52, 199, 89, .16); color: var(--green); }
+
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 13px; }
+  .kv dt { color: var(--fg-secondary); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+
+  .segmented { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--fill-soft); gap: 2px; }
+  .segmented button {
+    border: 0;
+    background: none;
+    padding: 6px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--fg-secondary);
+  }
+  .segmented button[aria-pressed="true"] {
+    background: var(--bg-solid);
+    color: var(--fg);
+    font-weight: 600;
+    box-shadow: var(--shadow-soft);
+  }
+
   [hidden] { display: none !important; }
 
-  @media (max-width: 700px) {
-    .page { padding: 22px 14px 36px; }
-    .page-head { flex-direction: column; align-items: flex-start; gap: 10px; margin-bottom: 18px; }
-    .page-head h1 { font-size: 26px; }
-    .page-head p { font-size: 13px; }
-    .card { padding: 16px; border-radius: 16px; }
+  @media (max-width: 780px) {
+    body { flex-direction: column; }
+    .sidebar {
+      flex: none;
+      width: 100%;
+      height: auto;
+      position: static;
+      flex-direction: row;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-right: 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand { padding: 0 6px 0 0; flex: none; }
+    .brand p { display: none; }
+    .nav {
+      flex-direction: row;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    .nav::-webkit-scrollbar { display: none; }
+    .nav-group { display: none; }
+    .nav-item { white-space: nowrap; padding: 6px 10px; flex: none; }
+    .nav-item .nav-icon { display: none; }
+    .sidebar-foot { display: none; }
+    .content { height: auto; }
+    .pane { padding: 20px 14px 48px; }
+    .pane-head h2 { font-size: 22px; }
     .grid, .grid.form-grid { grid-template-columns: 1fr; gap: 12px; }
-    .actions { gap: 8px; }
-    th, td { padding: 10px 10px; }
   }
 </style>
 </head>
 <body>
-  <div class="page">
-    <header class="page-head">
-      <div>
-        <h1>站点代理白名单</h1>
-        <p>为指定站点及其子链接选择代理。白名单优先级高于 SwitchProfile 规则与默认代理。</p>
+  <nav class="sidebar" aria-label="主导航">
+    <div class="brand">
+      <h1>ZeroOmega</h1>
+      <p>站点代理 · 位置伪装</p>
+    </div>
+    <div class="nav" id="nav">
+      <div class="nav-group">代理</div>
+      <button class="nav-item" type="button" data-pane="general" aria-current="page">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>
+        <span class="nav-label">常规</span>
+      </button>
+      <button class="nav-item" type="button" data-pane="servers">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="4" rx="1"/><rect x="2" y="9" width="12" height="4" rx="1"/></svg>
+        <span class="nav-label">代理服务器</span>
+        <span class="nav-badge" id="badge-servers">0</span>
+      </button>
+      <button class="nav-item" type="button" data-pane="rules">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg>
+        <span class="nav-label">站点规则</span>
+        <span class="nav-badge" id="badge-rules">0</span>
+      </button>
+      <div class="nav-group">位置</div>
+      <button class="nav-item" type="button" data-pane="location">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 14s5-4.5 5-8A5 5 0 0 0 3 6c0 3.5 5 8 5 8z"/><circle cx="8" cy="6" r="1.8"/></svg>
+        <span class="nav-label">位置与时区</span>
+      </button>
+      <button class="nav-item" type="button" data-pane="signals">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 11l3-4 3 2 3-5 3 7"/></svg>
+        <span class="nav-label">信号伪装</span>
+      </button>
+      <div class="nav-group">其他</div>
+      <button class="nav-item" type="button" data-pane="backup">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2h6l3 3v9H4z"/><path d="M6 9h4M6 11.5h3"/></svg>
+        <span class="nav-label">备份与迁移</span>
+      </button>
+      <button class="nav-item" type="button" data-pane="about">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 5.2v.6"/></svg>
+        <span class="nav-label">关于</span>
+      </button>
+    </div>
+    <div class="sidebar-foot" id="version-line">读取版本…</div>
+  </nav>
+
+  <main class="content">
+    <!-- 常规 -->
+    <section class="pane" id="pane-general">
+      <div class="pane-head">
+        <h2>常规</h2>
+        <p>选择当前生效的代理，并控制站点规则与子资源继承。没有命中站点规则的请求走这里的全局代理。</p>
       </div>
-      <span id="count" class="chip">0 条规则</span>
-    </header>
-
-    <section class="card">
-      <h2>全局代理</h2>
-      <p class="footnote" style="margin-top: 0;">没有命中站点规则时使用的代理。选「system」表示交还给系统设置；站点规则要生效，这里不能是 system。</p>
-      <label class="field" for="global-profile"><span>当前使用的代理</span>
-        <div class="select"><select id="global-profile"></select></div>
-      </label>
-      <p id="global-msg" class="msg status-row" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="card">
-      <h2>代理总开关</h2>
-      <label class="switch">
-        <input type="checkbox" id="site-proxy-enabled">
-        <span class="track" aria-hidden="true"></span>
-        <span class="switch-text">启用站点代理白名单<span class="switch-sub">关闭后所有站点走默认代理链</span></span>
-      </label>
-      <p id="enabled-msg" class="msg status-row" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="card">
-      <h2>子资源继承代理</h2>
-      <label class="switch">
-        <input type="checkbox" id="subresource-enabled" checked>
-        <span class="track" aria-hidden="true"></span>
-        <span class="switch-text">子资源继承代理<span class="switch-sub">勾选后，页面内的脚本、样式、图片等子资源沿用页面命中的代理</span></span>
-      </label>
-      <p id="subresource-msg" class="msg status-row" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="card">
-      <h2>位置与时区伪装（GeoSpoof）</h2>
-      <label class="switch">
-        <input type="checkbox" id="geo-enabled">
-        <span class="track" aria-hidden="true"></span>
-        <span class="switch-text">启用位置与时区伪装<span class="switch-sub">向网页返回下方设定的经纬度、精度与时区偏移</span></span>
-      </label>
-      <div class="grid geo-grid">
-        <label class="field" for="geo-lat"><span>纬度（-90 ~ 90）</span>
-          <input id="geo-lat" type="number" step="any" min="-90" max="90" inputmode="decimal" placeholder="39.9042">
+      <div class="card">
+        <h3>全局代理</h3>
+        <label class="field" for="global-profile"><span>当前使用的代理</span>
+          <div class="select"><select id="global-profile"></select></div>
         </label>
-        <label class="field" for="geo-lng"><span>经度（-180 ~ 180）</span>
-          <input id="geo-lng" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="116.4074">
-        </label>
-        <label class="field" for="geo-accuracy"><span>精度（米）</span>
-          <input id="geo-accuracy" type="number" step="1" min="0" inputmode="decimal" value="10">
-        </label>
-        <label class="field" for="geo-timezone"><span>时区偏移（UTC 小时，-12 ~ 14）</span>
-          <input id="geo-timezone" type="number" step="0.5" min="-12" max="14" inputmode="decimal" value="0">
-        </label>
+        <p id="global-msg" class="msg status-row" role="status" aria-live="polite"></p>
+        <p class="footnote">选「system」会把代理控制权交还给浏览器，此时站点规则不会生效。</p>
       </div>
-      <div class="actions">
-        <button id="geo-save" class="primary" type="button">保存位置设置</button>
-        <button id="geo-clear" type="button">清除伪装</button>
-        <span id="geo-msg" class="msg" role="status" aria-live="polite"></span>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2 id="form-title">添加规则</h2>
-      <form id="rule-form" novalidate>
-        <div class="grid form-grid">
-          <label class="field" for="site"><span>站点</span>
-            <input id="site" type="text" autocomplete="off" spellcheck="false" placeholder="example.com">
-          </label>
-          <label class="field" for="profile"><span>目标代理</span>
-            <div class="select"><select id="profile"></select></div>
-          </label>
-        </div>
-        <div style="margin-top: 14px;">
+      <div class="card">
+        <h3>开关</h3>
+        <div class="switch-row">
           <label class="switch">
-            <input type="checkbox" id="cover-subdomain">
+            <input type="checkbox" id="site-proxy-enabled">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">覆盖子域名 <code>*.example.com</code></span>
+            <span class="switch-text">启用站点代理白名单<span class="switch-sub">关闭后所有站点走全局代理</span></span>
           </label>
         </div>
-        <label class="field" for="paths" style="margin-top: 14px;"><span>子路径（可选，多个用换行或逗号分隔）</span>
-          <textarea id="paths" rows="2" spellcheck="false" placeholder="/news/*&#10;/docs/*"></textarea>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="subresource-enabled" checked>
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">子资源继承代理<span class="switch-sub">页面引用的第三方脚本、样式、图片沿用页面命中的代理</span></span>
+          </label>
+        </div>
+        <p id="enabled-msg" class="msg status-row" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <!-- 代理服务器 -->
+    <section class="pane" id="pane-servers" hidden>
+      <div class="pane-head">
+        <h2>代理服务器</h2>
+        <p>填写自己的代理地址。支持 HTTP、HTTPS、SOCKS4、SOCKS5，可只对特定协议生效。</p>
+      </div>
+      <div class="card">
+        <h3 id="profile-form-title">添加代理</h3>
+        <form id="profile-form" novalidate>
+          <div class="grid form-grid">
+            <label class="field" for="profile-name"><span>名称</span>
+              <input id="profile-name" type="text" autocomplete="off" spellcheck="false" placeholder="例如 我的代理">
+            </label>
+            <label class="field" for="profile-scheme"><span>类型</span>
+              <div class="select"><select id="profile-scheme">
+                <option value="http">HTTP / HTTPS</option>
+                <option value="socks5">SOCKS5</option>
+                <option value="socks4">SOCKS4</option>
+              </select></div>
+            </label>
+            <label class="field" for="profile-host"><span>主机</span>
+              <input id="profile-host" type="text" autocomplete="off" spellcheck="false" placeholder="127.0.0.1">
+            </label>
+            <label class="field" for="profile-port"><span>端口</span>
+              <input id="profile-port" type="number" min="1" max="65535" step="1" inputmode="numeric" placeholder="7890">
+            </label>
+          </div>
+          <label class="field" for="profile-bypass" style="margin-top: 4px;"><span>不走代理（每行一个，支持 <code>*.example.com</code>）</span>
+            <textarea id="profile-bypass" rows="2" spellcheck="false" placeholder="localhost&#10;127.0.0.1"></textarea>
+          </label>
+          <div class="actions">
+            <button id="profile-save" class="primary" type="submit">保存代理</button>
+            <button id="profile-cancel" type="button" hidden>取消编辑</button>
+            <span id="profile-msg" class="msg" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+        <ul id="profile-list" class="profile-list"></ul>
+      </div>
+    </section>
+
+    <!-- 站点规则 -->
+    <section class="pane" id="pane-rules" hidden>
+      <div class="pane-head">
+        <h2>站点规则</h2>
+        <p>为指定站点选择代理，优先级高于全局代理与自动切换规则。</p>
+      </div>
+      <div class="card">
+        <h3 id="rule-form-title">添加规则</h3>
+        <form id="rule-form" novalidate>
+          <div class="grid form-grid">
+            <label class="field" for="site"><span>站点</span>
+              <input id="site" type="text" autocomplete="off" spellcheck="false" placeholder="example.com">
+            </label>
+            <label class="field" for="profile"><span>目标代理</span>
+              <div class="select"><select id="profile"></select></div>
+            </label>
+          </div>
+          <div class="switch-row" style="border-bottom: 0; padding: 6px 0 0;">
+            <label class="switch">
+              <input type="checkbox" id="cover-subdomain">
+              <span class="track" aria-hidden="true"></span>
+              <span class="switch-text">覆盖子域名 <code>*.example.com</code></span>
+            </label>
+          </div>
+          <label class="field" for="paths"><span>子路径（可选，多个用换行或逗号分隔）</span>
+            <textarea id="paths" rows="2" spellcheck="false" placeholder="/news/*&#10;/docs/*"></textarea>
+          </label>
+          <div class="actions">
+            <button id="save" class="primary" type="submit">添加规则</button>
+            <button id="cancel" type="button" hidden>取消编辑</button>
+            <span id="form-msg" class="msg" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+      </div>
+      <div class="card">
+        <h3>全部规则 <span id="count" class="chip" style="margin-left: 8px;">0 条</span></h3>
+        <label class="field" for="search"><span>搜索</span>
+          <input id="search" type="search" placeholder="站点、代理或路径" autocomplete="off">
         </label>
-        <div class="actions">
-          <button id="save" class="primary" type="submit">添加规则</button>
-          <button id="cancel" type="button" hidden>取消编辑</button>
-          <span id="form-msg" class="msg" role="status" aria-live="polite"></span>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>站点</th><th>覆盖范围</th><th>子路径</th><th>代理</th><th>操作</th></tr>
+            </thead>
+            <tbody id="rule-rows"></tbody>
+          </table>
         </div>
-      </form>
-    </section>
-
-    <section class="card">
-      <h2>全部规则</h2>
-      <label class="field" for="search" style="margin-bottom: 12px;"><span>搜索</span>
-        <input id="search" type="search" placeholder="站点、代理或路径" autocomplete="off">
-      </label>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>站点</th><th>覆盖范围</th><th>子路径</th><th>代理</th><th>操作</th></tr>
-          </thead>
-          <tbody id="rule-rows"></tbody>
-        </table>
+        <p id="empty" class="empty" hidden>还没有规则。</p>
       </div>
-      <p id="empty" class="empty" hidden>还没有规则。在上方填写站点并选择代理即可添加。</p>
-      <p class="footnote">规则保存在浏览器本地存储中，仅对 http / https 请求生效。</p>
     </section>
 
-    <section class="card">
-      <h2>代理服务器</h2>
-      <p class="footnote" style="margin-top: 0;">在这里填写自己的代理地址（本机 v2ray / Clash / Shadowsocks 客户端，或远程代理）。添加后即可在上方「目标代理」中选用。</p>
-      <form id="profile-form" novalidate>
-        <div class="grid form-grid">
-          <label class="field" for="profile-name"><span>名称</span>
-            <input id="profile-name" type="text" autocomplete="off" spellcheck="false" placeholder="例如 我的代理">
+    <!-- 位置与时区 -->
+    <section class="pane" id="pane-location" hidden>
+      <div class="pane-head">
+        <h2>位置与时区</h2>
+        <p>让网页读到的地理位置、时区与语言与你选择的地区一致，避免与代理出口 IP 冲突。</p>
+      </div>
+      <div class="card">
+        <h3>开关</h3>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="geo-enabled">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">启用位置与时区伪装<span class="switch-sub">覆盖 Geolocation、Date、Intl 等接口</span></span>
           </label>
-          <label class="field" for="profile-scheme"><span>类型</span>
-            <div class="select"><select id="profile-scheme">
-              <option value="http">HTTP / HTTPS 代理</option>
-              <option value="socks5">SOCKS5</option>
-              <option value="socks4">SOCKS4</option>
-            </select></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>坐标</h3>
+        <div class="grid">
+          <label class="field" for="geo-lat"><span>纬度（-90 ~ 90）</span>
+            <input id="geo-lat" type="number" step="any" min="-90" max="90" inputmode="decimal" placeholder="39.9042">
           </label>
-          <label class="field" for="profile-host"><span>主机</span>
-            <input id="profile-host" type="text" autocomplete="off" spellcheck="false" placeholder="127.0.0.1">
+          <label class="field" for="geo-lng"><span>经度（-180 ~ 180）</span>
+            <input id="geo-lng" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="116.4074">
           </label>
-          <label class="field" for="profile-port"><span>端口</span>
-            <input id="profile-port" type="number" min="1" max="65535" step="1" inputmode="numeric" placeholder="10809">
+          <label class="field" for="geo-accuracy"><span>精度（米）</span>
+            <input id="geo-accuracy" type="number" step="1" min="0" inputmode="decimal" value="10">
+          </label>
+          <label class="field" for="geo-timezone"><span>时区偏移（UTC 小时，-12 ~ 14）</span>
+            <input id="geo-timezone" type="number" step="0.5" min="-12" max="14" inputmode="decimal" value="0">
           </label>
         </div>
         <div class="actions">
-          <button id="profile-save" class="primary" type="submit">保存代理</button>
-          <button id="profile-cancel" type="button" hidden>取消编辑</button>
-          <span id="profile-msg" class="msg" role="status" aria-live="polite"></span>
+          <button id="geo-save" class="primary" type="button">保存</button>
+          <button id="geo-clear" type="button">清除伪装</button>
+          <span id="geo-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
-      </form>
-      <ul id="profile-list" class="profile-list"></ul>
-    </section>
-
-    <section class="card">
-      <h2>备份与迁移</h2>
-      <p class="footnote" style="margin-top: 0;">导出为 JSON 文本；粘贴 JSON 后可导入，无效项会自动跳过。</p>
-      <textarea id="backup" rows="3" spellcheck="false" placeholder="导出的 JSON 会显示在这里，或粘贴要导入的 JSON"></textarea>
-      <div class="actions">
-        <button id="export-rules" type="button">导出</button>
-        <button id="copy-rules" type="button">复制</button>
-        <button id="import-rules" type="button">导入</button>
-        <span id="backup-msg" class="msg" role="status" aria-live="polite"></span>
       </div>
     </section>
 
-    <section class="card">
-      <h2>v2rayNG 本地代理预设</h2>
-      <p class="footnote" style="margin-top: 0;">v2rayNG 默认本地端口：HTTP 10809、SOCKS5 10808。添加后可在「目标代理」中选择。</p>
-      <div class="actions">
-        <button id="preset-http" type="button">添加 v2rayNG HTTP</button>
-        <button id="preset-socks" type="button">添加 v2rayNG SOCKS5</button>
-        <span id="preset-msg" class="msg" role="status" aria-live="polite"></span>
+    <!-- 信号伪装 -->
+    <section class="pane" id="pane-signals" hidden>
+      <div class="pane-head">
+        <h2>信号伪装</h2>
+        <p>位置之外，浏览器还会通过语言、Worker、WebRTC 等渠道泄露真实地区。这里逐项对齐。</p>
+      </div>
+      <div class="card">
+        <h3>语言</h3>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="locale-enabled">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">伪装语言<span class="switch-sub">同时改写 navigator.language、Intl 默认区域与 Accept-Language 请求头</span></span>
+          </label>
+        </div>
+        <label class="field" for="locale-value" style="margin-top: 14px;"><span>语言标签（留空则按上方时区推断）</span>
+          <input id="locale-value" type="text" autocomplete="off" spellcheck="false" placeholder="zh-CN / en-US / ja-JP">
+        </label>
+      </div>
+      <div class="card">
+        <h3>其他通道</h3>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="worker-enabled">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">Worker 内同样伪装<span class="switch-sub">把时区与语言注入 Worker / SharedWorker 作用域</span></span>
+          </label>
+        </div>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="webrtc-enabled">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">限制 WebRTC 泄露真实地址<span class="switch-sub">把 WebRTC 的 ICE 候选限制为仅代理解析</span></span>
+          </label>
+        </div>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="antifp-enabled" checked>
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">反指纹加固<span class="switch-sub">被覆盖的函数 toString() 返回 [native code]</span></span>
+          </label>
+        </div>
+        <p id="signals-msg" class="msg status-row" role="status" aria-live="polite"></p>
+        <div class="actions">
+          <button id="signals-save" class="primary" type="button">保存</button>
+        </div>
       </div>
     </section>
-  </div>
+
+    <!-- 备份 -->
+    <section class="pane" id="pane-backup" hidden>
+      <div class="pane-head">
+        <h2>备份与迁移</h2>
+        <p>导出全部配置（代理、站点规则、位置伪装）为 JSON；粘贴后导入，无效项自动跳过。</p>
+      </div>
+      <div class="card">
+        <h3>配置 JSON</h3>
+        <textarea id="backup" rows="10" spellcheck="false" placeholder="导出的 JSON 会显示在这里，或粘贴要导入的 JSON"></textarea>
+        <div class="actions">
+          <button id="export-all" class="primary" type="button">导出全部</button>
+          <button id="copy-all" type="button">复制</button>
+          <button id="import-all" type="button">导入</button>
+          <span id="backup-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 关于 -->
+    <section class="pane" id="pane-about" hidden>
+      <div class="pane-head">
+        <h2>关于</h2>
+        <p>站点代理 + 位置伪装合并版。</p>
+      </div>
+      <div class="card">
+        <h3>版本</h3>
+        <dl class="kv">
+          <dt>扩展版本</dt><dd id="about-version">—</dd>
+          <dt>配置结构</dt><dd id="about-schema">—</dd>
+          <dt>代理实现</dt><dd id="about-impl">—</dd>
+          <dt>站点规则</dt><dd id="about-rules">—</dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h3>说明</h3>
+        <p class="footnote" style="margin-top: 0;">基于 ZeroOmega（SwitchyOmega 维护分支，GPL-3.0）二创，位置与时区伪装部分参考 GeoSpoof 的覆盖范围自行实现。规则与设置只保存在浏览器本地。</p>
+      </div>
+    </section>
+  </main>
+
   <script src="options.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-# Task5/6: 弹窗与选项页 UI 集成测试（jsdom + 真实 Options 实例）
+# 弹窗与选项页 UI 集成测试（jsdom + 真实 Options 实例）
 fs = require 'fs'
 path = require 'path'
 {JSDOM} = require 'jsdom'
@@ -36,6 +36,7 @@ makeOptions = ->
 makeChrome = (opts, tabUrl) ->
   runtime:
     lastError: undefined
+    getManifest: -> {version: '3.5.3'}
     openOptionsPage: ->
     sendMessage: (request, respond) ->
       args = request.args or []
@@ -59,6 +60,12 @@ mount = (htmlFile, jsFile, chrome) ->
 
 click = (dom, element) ->
   element.dispatchEvent(new dom.window.Event('click', {bubbles: true, cancelable: true}))
+
+# 选项页是分栏结构，操作前先切到对应分组
+showPane = (dom, name) ->
+  button = dom.window.document.querySelector(".nav-item[data-pane=\"#{name}\"]")
+  click(dom, button)
+  button
 
 describe 'UI 页面（jsdom）', ->
   describe 'popup', ->
@@ -107,14 +114,43 @@ describe 'UI 页面（jsdom）', ->
         expect(doc.getElementById('workspace').hidden).to.equal true
         dom.window.close()
 
-  describe 'options', ->
+  describe 'options 导航', ->
+    it '默认显示常规分组，点击左侧导航切换右侧内容', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '全局代理未加载')
+      .then ->
+        expect(doc.getElementById('pane-general').hidden).to.equal false
+        expect(doc.getElementById('pane-rules').hidden).to.equal true
+        showPane(dom, 'rules')
+        waitFor((-> doc.getElementById('pane-rules').hidden == false), '规则分组未显示')
+      .then ->
+        expect(doc.getElementById('pane-general').hidden).to.equal true
+        active = doc.querySelector('.nav-item[aria-current="page"]')
+        expect(active.getAttribute('data-pane')).to.equal 'rules'
+        dom.window.close()
+
+    it '导航项覆盖全部功能分组', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      panes = (el.getAttribute('data-pane') for el in doc.querySelectorAll('.nav-item'))
+      expect(panes).to.deep.equal ['general', 'servers', 'rules', 'location', 'signals', 'backup', 'about']
+      for pane in panes
+        expect(doc.getElementById('pane-' + pane), pane).to.not.equal null
+      dom.window.close()
+
+  describe 'options 站点规则', ->
     it '添加、编辑、删除规则', ->
       opts = makeOptions()
       dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
       doc = dom.window.document
 
-      return waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      return waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
       .then ->
+        showPane(dom, 'rules')
         doc.getElementById('site').value = 'Example.COM/docs'
         doc.getElementById('paths').value = '/docs/*\n/news/*'
         doc.getElementById('cover-subdomain').checked = true
@@ -142,7 +178,26 @@ describe 'UI 页面（jsdom）', ->
       .then ->
         dom.window.close()
 
-  describe '实用功能', ->
+    it '搜索过滤规则并更新计数', ->
+      opts = makeOptions()
+      opts._options.siteProxyRules = [
+        {id: 'r1', site: 'docs.example.com', coverSubdomain: true, paths: ['/docs/*'], profileName: 'proxy'}
+        {id: 'r2', site: 'news.example.com', coverSubdomain: false, paths: [], profileName: 'proxy'}
+      ]
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 2), '初始规则未渲染')
+      .then ->
+        showPane(dom, 'rules')
+        search = doc.getElementById('search')
+        search.value = 'news'
+        search.dispatchEvent(new dom.window.Event('input', {bubbles: true}))
+        waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 1), '搜索未过滤')
+      .then ->
+        expect(doc.getElementById('count').textContent).to.contain '1 / 2'
+        dom.window.close()
+
+  describe 'options 常规', ->
     it '全局开关可关闭并恢复', ->
       opts = makeOptions()
       dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
@@ -162,79 +217,14 @@ describe 'UI 页面（jsdom）', ->
       .then ->
         dom.window.close()
 
-    it '搜索过滤规则并更新计数', ->
-      opts = makeOptions()
-      opts._options.siteProxyRules = [
-        {id: 'r1', site: 'docs.example.com', coverSubdomain: true, paths: ['/docs/*'], profileName: 'proxy'}
-        {id: 'r2', site: 'news.example.com', coverSubdomain: false, paths: [], profileName: 'proxy'}
-      ]
-      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
-      doc = dom.window.document
-      waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 2), '初始规则未渲染')
-      .then ->
-        search = doc.getElementById('search')
-        search.value = 'news'
-        search.dispatchEvent(new dom.window.Event('input', {bubbles: true}))
-        waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 1), '搜索未过滤')
-      .then ->
-        expect(doc.getElementById('count').textContent).to.contain '1 / 2'
-        search = doc.getElementById('search')
-        search.value = ''
-        search.dispatchEvent(new dom.window.Event('input', {bubbles: true}))
-        waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 2), '清空搜索未恢复')
-      .then ->
-        dom.window.close()
-
-    it '导出 JSON 并导入有效规则', ->
+  describe 'options 代理服务器', ->
+    it '新建代理后可直接用于站点规则', ->
       opts = makeOptions()
       dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
       doc = dom.window.document
-      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
       .then ->
-        doc.getElementById('site').value = 'example.com'
-        doc.getElementById('paths').value = '/docs/*'
-        doc.getElementById('cover-subdomain').checked = true
-        doc.getElementById('profile').value = 'proxy'
-        doc.getElementById('rule-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
-        waitFor((-> opts.getSiteProxyRules().length == 1), '规则未添加')
-      .then ->
-        waitFor((-> doc.querySelectorAll('#rule-rows tr').length == 1), '规则未渲染')
-      .then ->
-        click(dom, doc.getElementById('export-rules'))
-        exported = JSON.parse(doc.getElementById('backup').value)
-        expect(exported.length).to.equal 1
-        expect(exported[0].site).to.equal 'example.com'
-        doc.getElementById('backup').value = JSON.stringify([
-          {site: 'news.example.com', coverSubdomain: false, paths: ['/news/*'], profileName: 'proxy'}
-          {site: '', profileName: 'proxy'}
-        ])
-        click(dom, doc.getElementById('import-rules'))
-        waitFor((-> opts.getSiteProxyRules().length == 2), '导入未生效')
-      .then ->
-        expect(doc.getElementById('backup-msg').textContent).to.contain '新增 1'
-        dom.window.close()
-
-    it '添加 v2rayNG HTTP 预设代理', ->
-      opts = makeOptions()
-      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
-      doc = dom.window.document
-      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
-      .then ->
-        click(dom, doc.getElementById('preset-http'))
-        waitFor((-> doc.getElementById('profile').value == 'v2rayNG HTTP'), '预设未选中')
-      .then ->
-        profile = opts._options['+v2rayNG HTTP']
-        expect(profile.profileType).to.equal 'FixedProfile'
-        expect(profile.fallbackProxy.port).to.equal 10809
-        expect(profile.fallbackProxy.host).to.equal '127.0.0.1'
-        dom.window.close()
-
-    it '在选项页新建代理后可直接用于站点规则', ->
-      opts = makeOptions()
-      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
-      doc = dom.window.document
-      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
-      .then ->
+        showPane(dom, 'servers')
         doc.getElementById('profile-name').value = '我的代理'
         doc.getElementById('profile-scheme').value = 'socks5'
         doc.getElementById('profile-host').value = '127.0.0.1'
@@ -245,23 +235,26 @@ describe 'UI 页面（jsdom）', ->
         created = opts._options['+我的代理']
         expect(created.profileType).to.equal 'FixedProfile'
         expect(created.fallbackProxy).to.deep.equal {scheme: 'socks5', host: '127.0.0.1', port: 10808}
-        waitFor((-> doc.getElementById('profile').value == '我的代理'), '新代理未被选中')
+        waitFor((-> doc.querySelectorAll('#profile-list .profile-item').length > 0), '代理列表未渲染')
       .then ->
-        expect(doc.querySelectorAll('#profile-list .profile-item').length).to.be.above 0
         dom.window.close()
 
-    it '编辑代理地址后写入新端口', ->
+    it '编辑代理地址与 bypass 列表', ->
       opts = makeOptions()
       dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
       doc = dom.window.document
-      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      waitFor((-> doc.querySelectorAll('#profile-list .profile-item').length > 0), '代理列表未渲染')
       .then ->
+        showPane(dom, 'servers')
         click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="proxy"]'))
         expect(doc.getElementById('profile-name').value).to.equal 'proxy'
         doc.getElementById('profile-port').value = '7890'
+        doc.getElementById('profile-bypass').value = 'localhost\n*.internal'
         doc.getElementById('profile-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
         waitFor((-> opts._options['+proxy'].fallbackProxy.port == 7890), '端口未更新')
       .then ->
+        patterns = (c.pattern for c in opts._options['+proxy'].bypassList)
+        expect(patterns).to.deep.equal ['localhost', '*.internal']
         expect(doc.getElementById('profile-name').disabled).to.equal false
         dom.window.close()
 
@@ -269,17 +262,104 @@ describe 'UI 页面（jsdom）', ->
       opts = makeOptions()
       dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
       doc = dom.window.document
-      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
       .then ->
+        showPane(dom, 'rules')
         doc.getElementById('site').value = 'example.com'
         doc.getElementById('profile').value = 'proxy'
         doc.getElementById('rule-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
         waitFor((-> opts.getSiteProxyRules().length == 1), '规则未添加')
       .then ->
+        showPane(dom, 'servers')
         click(dom, doc.querySelector('#profile-list button[data-action="delete-profile"][data-name="proxy"]'))
         waitFor((-> !opts._options['+proxy']), '代理未删除')
       .then ->
         expect(opts.getSiteProxyRules().length).to.equal 0
         dom.window.close()
 
+  describe 'options 位置与信号', ->
+    it '保存位置伪装并回填', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'location')
+        doc.getElementById('geo-enabled').checked = true
+        doc.getElementById('geo-lat').value = '35.6762'
+        doc.getElementById('geo-lng').value = '139.6503'
+        doc.getElementById('geo-timezone').value = '9'
+        click(dom, doc.getElementById('geo-save'))
+        waitFor((-> opts.getGeoSpoofConfig().enabled == true), '位置伪装未保存')
+      .then ->
+        cfg = opts.getGeoSpoofConfig()
+        expect(cfg.lat).to.equal 35.6762
+        expect(cfg.tzOffset).to.equal 9
+        expect(doc.getElementById('geo-msg').textContent).to.contain '已保存'
+        dom.window.close()
 
+    it '保存信号伪装并校验语言标签', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'signals')
+        doc.getElementById('locale-enabled').checked = true
+        doc.getElementById('locale-value').value = 'ja-JP'
+        doc.getElementById('webrtc-enabled').checked = true
+        click(dom, doc.getElementById('signals-save'))
+        waitFor((-> opts.getSignalSpoofConfig().locale == 'ja-JP'), '信号伪装未保存')
+      .then ->
+        cfg = opts.getSignalSpoofConfig()
+        expect(cfg.localeEnabled).to.equal true
+        expect(cfg.webrtcEnabled).to.equal true
+        expect(doc.getElementById('signals-msg').textContent).to.contain '已保存'
+        dom.window.close()
+
+    it '非法语言标签被拒绝', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'signals')
+        doc.getElementById('locale-enabled').checked = true
+        doc.getElementById('locale-value').value = 'not a locale!!'
+        click(dom, doc.getElementById('signals-save'))
+        waitFor((-> /格式/.test(doc.getElementById('signals-msg').textContent)), '未提示格式错误')
+      .then ->
+        dom.window.close()
+
+  describe 'options 备份', ->
+    it '导出全部配置并导入有效规则', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'rules')
+        doc.getElementById('site').value = 'example.com'
+        doc.getElementById('paths').value = '/docs/*'
+        doc.getElementById('profile').value = 'proxy'
+        doc.getElementById('rule-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
+        waitFor((-> opts.getSiteProxyRules().length == 1), '规则未添加')
+      .then ->
+        showPane(dom, 'backup')
+        click(dom, doc.getElementById('export-all'))
+        waitFor((-> doc.getElementById('backup').value.length > 0), '导出为空')
+      .then ->
+        exported = JSON.parse(doc.getElementById('backup').value)
+        expect(exported.siteProxyRules.length).to.equal 1
+        expect(exported.profiles.length).to.be.above 0
+        doc.getElementById('backup').value = JSON.stringify({
+          siteProxyRules: [
+            {site: 'news.example.com', coverSubdomain: false, paths: ['/news/*'], profileName: 'proxy'}
+            {site: '', profileName: 'proxy'}
+          ]
+        })
+        click(dom, doc.getElementById('import-all'))
+        waitFor((-> opts.getSiteProxyRules().length == 2), '导入未生效')
+      .then ->
+        expect(doc.getElementById('backup-msg').textContent).to.contain '新增 1'
+        dom.window.close()

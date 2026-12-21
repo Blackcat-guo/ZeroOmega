@@ -58,7 +58,7 @@ for (const [size, iconPath] of Object.entries(manifest.icons || {})) {
 
 const permissions = manifest.permissions || [];
 const requiredPermissions = TARGET === 'chrome'
-  ? ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestAuthProvider']
+  ? ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestAuthProvider', 'declarativeNetRequest']
   : ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestBlocking'];
 for (const permission of requiredPermissions) {
   check(permissions.includes(permission), 'permission present: ' + permission);

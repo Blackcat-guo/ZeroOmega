@@ -1019,9 +1019,10 @@ class Options
   ###*
   # Return the profiles selectable as site proxy targets.
   # Built-in profiles come first, then custom profiles, each sorted by name.
-  # FixedProfiles also carry their endpoint so callers can display or edit it.
+  # FixedProfiles also carry their endpoint and bypass list so callers can
+  # display or edit them.
   # @returns {Array.<{name: String, profileType: String, builtin: Boolean,
-  #   proxy: ?{scheme: String, host: String, port: Number}}>}
+  #   proxy: ?{scheme: String, host: String, port: Number}, bypass: Array.<String>}>}
   ###
   getSiteProxyProfiles: ->
     profiles = []
@@ -1035,6 +1036,7 @@ class Options
         profileType: profile.profileType
         builtin: !!OmegaPac.Profiles.builtinProfiles[key]
         proxy: null
+        bypass: []
       if profile.profileType == 'FixedProfile'
         endpoint = profile.fallbackProxy or profile.proxyForHttps or
           profile.proxyForHttp or profile.proxyForFtp
@@ -1043,6 +1045,8 @@ class Options
             scheme: endpoint.scheme
             host: endpoint.host
             port: endpoint.port
+        entry.bypass = for condition in (profile.bypassList ? [])
+          condition.pattern
       profiles.push entry
     profiles.sort (a, b) ->
       return -1 if a.builtin and not b.builtin
@@ -1121,6 +1125,48 @@ class Options
       accuracy: accuracy
       tzOffset: tzOffset
     @_setOptions({'geoSpoof': value}).then => @getGeoSpoofConfig()
+
+  ###*
+  # Return the signal spoof configuration (locale / worker / WebRTC / anti-FP).
+  ###
+  getSignalSpoofConfig: ->
+    cfg = @_options['signalSpoof']
+    cfg = {} unless cfg and typeof cfg == 'object'
+    {
+      localeEnabled: cfg.localeEnabled is true
+      locale: if typeof cfg.locale == 'string' then cfg.locale else ''
+      workerEnabled: cfg.workerEnabled != false
+      webrtcEnabled: cfg.webrtcEnabled is true
+      antiFingerprint: cfg.antiFingerprint != false
+    }
+
+  ###*
+  # One-shot read of both spoof configs, so content scripts need a single
+  # message round-trip per document instead of two.
+  # @returns {{geo: {}, signals: {}}}
+  ###
+  getSpoofConfig: ->
+    geo = @getGeoSpoofConfig()
+    signals = @getSignalSpoofConfig()
+    return {geo: geo, signals: signals}
+
+  ###*
+  # Save the signal spoof configuration.
+  ###
+  setSignalSpoofConfig: (cfg) ->
+    @log.method('Options#setSignalSpoofConfig', this, arguments)
+    cfg ?= {}
+    locale = if typeof cfg.locale == 'string' then cfg.locale.trim() else ''
+    unless locale == ''
+      unless /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(locale)
+        return Promise.reject(new Error('语言标签格式不正确，例如 zh-CN、en-US'))
+    value =
+      localeEnabled: cfg.localeEnabled is true
+      locale: locale
+      workerEnabled: cfg.workerEnabled != false
+      webrtcEnabled: cfg.webrtcEnabled is true
+      antiFingerprint: cfg.antiFingerprint != false
+    @_setOptions({'signalSpoof': value}).then => @getSignalSpoofConfig()
 
   ###*
   # Add a site proxy whitelist rule.
@@ -1310,7 +1356,7 @@ class Options
   # @param {{scheme: String, host: String, port: Number}} proxy The new endpoint.
   # @returns {Promise<{}>} The updated profile.
   ###
-  updateProfileProxy: (name, proxy) ->
+  updateProfileProxy: (name, proxy, bypass) ->
     @log.method('Options#updateProfileProxy', this, arguments)
     profile = OmegaPac.Profiles.byName(name, @_options)
     return Promise.reject(new Options.ProfileNotExistError(name)) unless profile
@@ -1333,6 +1379,9 @@ class Options
     delete updated['proxyForHttps']
     delete updated['proxyForFtp']
     updated['fallbackProxy'] = {scheme: scheme, host: host, port: port}
+    if Array.isArray(bypass)
+      updated['bypassList'] = for pattern in bypass
+        {conditionType: 'BypassCondition', pattern: String(pattern)}
     OmegaPac.Profiles.updateRevision(updated)
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(name)] = updated

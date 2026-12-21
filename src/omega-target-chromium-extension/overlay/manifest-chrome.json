@@ -48,7 +48,8 @@
     "unlimitedStorage",
     "webRequest",
     "contextMenus",
-    "webRequestAuthProvider"
+    "webRequestAuthProvider",
+    "declarativeNetRequest"
   ],
   "host_permissions": [
     "<all_urls>"
