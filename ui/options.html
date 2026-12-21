@@ -412,6 +412,11 @@
         <span class="nav-label">站点规则</span>
         <span class="nav-badge" id="badge-rules">0</span>
       </button>
+      <button class="nav-item" type="button" data-pane="switch">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h7M11 5h3M2 11h3M7 11h7"/><circle cx="9.5" cy="5" r="1.6"/><circle cx="5.5" cy="11" r="1.6"/></svg>
+        <span class="nav-label">自动切换</span>
+        <span class="nav-badge" id="badge-switch">0</span>
+      </button>
       <div class="nav-group">位置</div>
       <button class="nav-item" type="button" data-pane="location">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 14s5-4.5 5-8A5 5 0 0 0 3 6c0 3.5 5 8 5 8z"/><circle cx="8" cy="6" r="1.8"/></svg>
@@ -557,6 +562,57 @@
           </table>
         </div>
         <p id="empty" class="empty" hidden>还没有规则。</p>
+      </div>
+    </section>
+
+    <!-- 自动切换 -->
+    <section class="pane" id="pane-switch" hidden>
+      <div class="pane-head">
+        <h2>自动切换</h2>
+        <p>SwitchProfile 的规则：按条件匹配请求并选择代理。命中的规则优先于默认代理，但仍排在站点规则之后。</p>
+      </div>
+      <div class="card">
+        <h3>选择情景模式</h3>
+        <label class="field" for="switch-profile"><span>SwitchProfile</span>
+          <div class="select"><select id="switch-profile"></select></div>
+        </label>
+        <label class="field" for="switch-default"><span>兜底（都不命中时）</span>
+          <div class="select"><select id="switch-default"></select></div>
+        </label>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>条件</th><th>目标代理</th><th>操作</th></tr></thead>
+            <tbody id="switch-rows"></tbody>
+          </table>
+        </div>
+        <p id="switch-empty" class="empty" hidden>这个情景模式还没有规则。</p>
+      </div>
+      <div class="card">
+        <h3>添加自动切换规则</h3>
+        <form id="switch-form" novalidate>
+          <div class="grid form-grid">
+            <label class="field" for="switch-type"><span>条件类型</span>
+              <div class="select"><select id="switch-type">
+                <option value="HostWildcardCondition">域名通配符（*.example.com）</option>
+                <option value="UrlWildcardCondition">URL 通配符</option>
+                <option value="HostRegexCondition">域名正则</option>
+                <option value="UrlRegexCondition">URL 正则</option>
+                <option value="KeywordCondition">关键字</option>
+                <option value="BypassCondition">绕过代理（Bypass）</option>
+              </select></div>
+            </label>
+            <label class="field" for="switch-pattern"><span>匹配模式</span>
+              <input id="switch-pattern" type="text" autocomplete="off" spellcheck="false" placeholder="*.example.com">
+            </label>
+          </div>
+          <label class="field" for="switch-target"><span>目标代理</span>
+            <div class="select"><select id="switch-target"></select></div>
+          </label>
+          <div class="actions">
+            <button id="switch-add" class="primary" type="submit">添加规则</button>
+            <span id="switch-msg" class="msg" role="status" aria-live="polite"></span>
+          </div>
+        </form>
       </div>
     </section>
 

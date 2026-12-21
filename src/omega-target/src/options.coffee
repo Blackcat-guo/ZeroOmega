@@ -1186,23 +1186,18 @@ class Options
 
   ###*
   # 站点规则要生效，当前 profile 不能是 system：system 会把代理控制权交还
-  # 浏览器，PAC 根本不会写入，规则全部静默失效。加规则时若正处在 system，
-  # 自动切到规则自身的目标代理，让"装完加一条规则就能用"成立。
+  # 浏览器，PAC 根本不会写入，规则全部静默失效。
+  # 但不能切到规则的目标代理——那会把所有流量都送进那个代理（网页加载
+  # 失败）。正确做法是切到 direct：只有命中规则的站点走代理，其余直连。
   ###
   _ensureSiteProxyApplied: ->
     return Promise.resolve() unless @_options['siteProxyEnabled'] != false
     return Promise.resolve() unless @proxyImpl?.applyProfile?
     current = @_currentProfileName
     return Promise.resolve() if current and current != 'system'
-    rules = @getSiteProxyRules()
-    target = null
-    for rule in rules
-      if rule.profileName and OmegaPac.Profiles.byName(rule.profileName, @_options)
-        target = rule.profileName
-        break
-    target ?= 'direct'
+    return Promise.resolve() unless @getSiteProxyRules().length > 0
     Promise.resolve().then(=>
-      @applyProfile(target)
+      @applyProfile('direct')
     ).catch (error) =>
       @log.error('_ensureSiteProxyApplied ==>', error)
 
@@ -1332,6 +1327,81 @@ class Options
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
     @_setOptions(changes)
+
+  ###*
+  # List SwitchProfile summaries for the options UI.
+  # @returns {Array.<{name: String, defaultProfileName: String, rules: Array.<{}>}>}
+  ###
+  getSwitchProfiles: ->
+    list = []
+    OmegaPac.Profiles.each @_options, (key, profile) =>
+      return unless profile?.profileType == 'SwitchProfile'
+      rules = []
+      for rule, index in (profile.rules ? [])
+        condition = rule.condition ? {}
+        rules.push
+          index: index
+          conditionType: condition.conditionType ? ''
+          pattern: if condition.pattern? then String(condition.pattern) else ''
+          text: OmegaPac.Conditions.str(condition)
+          profileName: rule.profileName
+      list.push
+        name: profile.name
+        defaultProfileName: profile.defaultProfileName ? ''
+        rules: rules
+    list
+
+  ###*
+  # Append a rule to a SwitchProfile.
+  # @param {String} profileName The SwitchProfile name.
+  # @param {String} conditionType e.g. HostWildcardCondition.
+  # @param {String} pattern The match pattern.
+  # @param {String} targetName The result profile name.
+  ###
+  addSwitchRule: (profileName, conditionType, pattern, targetName) ->
+    @log.method('Options#addSwitchRule', this, arguments)
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    return Promise.reject new ProfileNotExistError(profileName) unless profile
+    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+      return Promise.reject new Error("不是 SwitchProfile：#{profileName}")
+    allowed = ['HostWildcardCondition', 'UrlWildcardCondition',
+      'HostRegexCondition', 'UrlRegexCondition', 'KeywordCondition', 'BypassCondition']
+    unless conditionType in allowed
+      return Promise.reject new Error('不支持的条件类型：' + conditionType)
+    pattern = String(pattern ? '').trim()
+    return Promise.reject new Error('匹配模式不能为空') unless pattern.length > 0
+    unless OmegaPac.Profiles.byName(targetName, @_options)
+      return Promise.reject new ProfileNotExistError(targetName)
+    profile.rules.push
+      condition:
+        conditionType: conditionType
+        pattern: pattern
+      profileName: targetName
+    OmegaPac.Profiles.updateRevision(profile)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
+    @_setOptions(changes).then => {
+      index: profile.rules.length - 1
+      text: OmegaPac.Conditions.str(profile.rules[profile.rules.length - 1].condition)
+    }
+
+  ###*
+  # Remove one rule (by index) from a SwitchProfile.
+  ###
+  removeSwitchRule: (profileName, index) ->
+    @log.method('Options#removeSwitchRule', this, arguments)
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    return Promise.reject new ProfileNotExistError(profileName) unless profile
+    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+      return Promise.reject new Error("不是 SwitchProfile：#{profileName}")
+    index = Number(index)
+    unless isFinite(index) and index >= 0 and index < profile.rules.length
+      return Promise.reject new Error('规则不存在：#' + index)
+    profile.rules.splice(index, 1)
+    OmegaPac.Profiles.updateRevision(profile)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
+    @_setOptions(changes).then -> true
 
   ###*
   # Set the defaultProfileName of the profile.

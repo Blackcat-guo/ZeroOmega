@@ -259,7 +259,9 @@
       }
       var first = args[0];
       if (localeOn && locale) first = locale;
-      if (forceTimezone && geoOn) opts.timeZone = 'UTC';
+      // 直接把 timeZone 设成对应 zone，才能真把时间格式化到目的时区。
+      // 之前先设 UTC 再改 resolvedOptions 的 timeZone 只是改了显示名，格式化的值没变。
+      if (forceTimezone && geoOn) opts.timeZone = tzName;
       var inst = new Native(first, opts);
       patchResolved(inst, Native);
       return inst;

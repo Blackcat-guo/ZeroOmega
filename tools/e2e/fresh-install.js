@@ -137,7 +137,7 @@ async function main() {
       ruleMsg: document.getElementById('form-msg').textContent
     };
   })()`);
-  check('加规则后自动切到规则的目标代理', after.current === 'FreshProxy', after.current);
+  check('加规则后自动切到 direct（只让命中站点走代理）', after.current === 'direct', after.current);
   check('system 警告随之清除', after.msg === '', JSON.stringify(after.msg));
 
   clearJsonl(SERVER_LOG);
@@ -149,6 +149,17 @@ async function main() {
   const hits = readJsonl(SERVER_LOG).filter((e) => e.host.includes('site-a.localtest.me'));
   check('只加规则即可真正走代理', hits.some((h) => h.viaProxy),
     hits.map((h) => h.via).join(',') || '无记录');
+
+  // 关键：未命中的站点必须直连，不能被一起送进代理
+  clearJsonl(SERVER_LOG);
+  clearJsonl(PROXY_LOG);
+  await cdp.send('Target.createTarget', {
+    url: 'http://site-b.localtest.me:' + PORT_SITE + '/other'
+  });
+  await sleep(2500);
+  const other = readJsonl(SERVER_LOG).filter((e) => e.host.includes('site-b.localtest.me'));
+  check('未命中站点保持直连（不再把所有流量送进代理）', other.some((h) => !h.viaProxy) && !readJsonl(PROXY_LOG).some((e) => String(e.url).includes('site-b')),
+    other.map((h) => h.via).join(',') || '无记录');
 
   const failed = results.filter((r) => !r.ok);
   console.log('\n通过 ' + (results.length - failed.length) + '/' + results.length);

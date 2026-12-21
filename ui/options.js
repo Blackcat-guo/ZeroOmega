@@ -51,7 +51,7 @@
   }
 
   // ---- 导航 ----
-  var PANES = ['general', 'servers', 'rules', 'location', 'signals', 'backup', 'about'];
+  var PANES = ['general', 'servers', 'rules', 'switch', 'location', 'signals', 'backup', 'about'];
 
   function showPane(name, options) {
     if (PANES.indexOf(name) < 0) name = 'general';
@@ -373,6 +373,136 @@
       setStatus('form-msg', '已删除：' + rule.site, 'ok');
     } catch (error) {
       setStatus('form-msg', error.message || '删除失败', 'err');
+    }
+  }
+
+  // ---- 自动切换（SwitchProfile） ----
+  function currentSwitchProfile() {
+    var name = $('switch-profile').value;
+    return (state.switchProfiles || []).filter(function (p) { return p.name === name; })[0] || null;
+  }
+
+  function fillProfileOptions(select, preferred) {
+    select.textContent = '';
+    state.profiles.forEach(function (profile) {
+      var option = doc.createElement('option');
+      option.value = profile.name;
+      option.textContent = profile.name;
+      select.appendChild(option);
+    });
+    var names = state.profiles.map(function (p) { return p.name; });
+    if (preferred && names.indexOf(preferred) >= 0) select.value = preferred;
+    else if (names.length) select.value = names[0];
+    select.disabled = names.length === 0;
+  }
+
+  function renderSwitchProfiles() {
+    var select = $('switch-profile');
+    var previous = select.value;
+    select.textContent = '';
+    (state.switchProfiles || []).forEach(function (sp) {
+      var option = doc.createElement('option');
+      option.value = sp.name;
+      option.textContent = sp.name;
+      select.appendChild(option);
+    });
+    var names = (state.switchProfiles || []).map(function (s) { return s.name; });
+    if (previous && names.indexOf(previous) >= 0) select.value = previous;
+    select.disabled = names.length === 0;
+    renderSwitchRules();
+  }
+
+  function renderSwitchRules() {
+    var sp = currentSwitchProfile();
+    var tbody = $('switch-rows');
+    tbody.textContent = '';
+    if (!sp) {
+      $('switch-empty').hidden = false;
+      $('switch-empty').textContent = '没有 SwitchProfile。在「代理服务器」里新建一个 SwitchProfile 后才能用自动切换。';
+      $('switch-default').disabled = true;
+      return;
+    }
+    (sp.rules || []).forEach(function (rule) {
+      var row = doc.createElement('tr');
+      var cond = doc.createElement('td');
+      cond.className = 'mono';
+      cond.textContent = rule.text || (rule.conditionType + ' ' + rule.pattern);
+      row.appendChild(cond);
+      var target = doc.createElement('td');
+      target.textContent = rule.profileName;
+      row.appendChild(target);
+      var actions = doc.createElement('td');
+      actions.className = 'actions';
+      var del = doc.createElement('button');
+      del.type = 'button';
+      del.className = 'small danger';
+      del.textContent = '删除';
+      del.setAttribute('data-action', 'delete-switch');
+      del.setAttribute('data-index', rule.index);
+      actions.appendChild(del);
+      row.appendChild(actions);
+      tbody.appendChild(row);
+    });
+    $('switch-empty').hidden = (sp.rules || []).length > 0;
+    $('switch-empty').textContent = '这个情景模式还没有规则。';
+    $('badge-switch').textContent = String((state.switchProfiles || []).reduce(function (n, s) { return n + (s.rules || []).length; }, 0));
+    fillProfileOptions($('switch-target'), $('switch-target').value);
+    fillProfileOptions($('switch-default'), sp.defaultProfileName);
+    $('switch-default').disabled = false;
+  }
+
+  async function loadSwitchProfiles() {
+    state.switchProfiles = (await send('getSwitchProfiles')) || [];
+    renderSwitchProfiles();
+  }
+
+  async function addSwitchRule(event) {
+    event.preventDefault();
+    if (state.switchBusy) return;
+    var sp = currentSwitchProfile();
+    if (!sp) { setStatus('switch-msg', '没有可用的 SwitchProfile', 'err'); return; }
+    var pattern = $('switch-pattern').value.trim();
+    if (!pattern) { setStatus('switch-msg', '请填写匹配模式，例如 *.example.com', 'err'); return; }
+    state.switchBusy = true;
+    try {
+      await send('addSwitchRule', sp.name, $('switch-type').value, pattern, $('switch-target').value);
+      await loadSwitchProfiles();
+      $('switch-pattern').value = '';
+      setStatus('switch-msg', '已添加规则：' + pattern, 'ok');
+    } catch (error) {
+      setStatus('switch-msg', error.message || '添加失败', 'err');
+    } finally {
+      state.switchBusy = false;
+    }
+  }
+
+  async function removeSwitchRule(index) {
+    if (state.switchBusy) return;
+    var sp = currentSwitchProfile();
+    if (!sp) return;
+    var rule = sp.rules.filter(function (r) { return r.index === Number(index); })[0];
+    if (!confirm('删除规则：' + (rule ? rule.text : '') + '？')) return;
+    state.switchBusy = true;
+    try {
+      await send('removeSwitchRule', sp.name, Number(index));
+      await loadSwitchProfiles();
+      setStatus('switch-msg', '已删除', 'ok');
+    } catch (error) {
+      setStatus('switch-msg', error.message || '删除失败', 'err');
+    } finally {
+      state.switchBusy = false;
+    }
+  }
+
+  async function changeSwitchDefault() {
+    var sp = currentSwitchProfile();
+    if (!sp) return;
+    try {
+      await send('setDefaultProfile', sp.name, $('switch-default').value);
+      await loadSwitchProfiles();
+      setStatus('switch-msg', '默认代理已改为 ' + $('switch-default').value, 'ok');
+    } catch (error) {
+      setStatus('switch-msg', error.message || '修改失败', 'err');
     }
   }
 
@@ -765,6 +895,7 @@
       var profileKeys = Object.keys(changes).filter(function (key) { return key.charAt(0) === '+'; });
       if (profileKeys.length) {
         reloadProfiles().catch(function () {});
+        loadSwitchProfiles().catch(function () {});
       }
       if (changes.geoSpoof) {
         state.geoSpoof = changes.geoSpoof.newValue || null;
@@ -798,6 +929,7 @@
       await loadGlobalProfile();
       await loadGeoSpoof();
       await loadSignals();
+      await loadSwitchProfiles();
       await loadAbout();
     } catch (error) {
       setStatus('global-msg', error.message || '读取配置失败，请重新打开本页。', 'err');
@@ -824,6 +956,13 @@
     $('global-profile').addEventListener('change', changeGlobalProfile);
 
     $('profile-form').addEventListener('submit', saveProfile);
+    $('switch-profile').addEventListener('change', renderSwitchRules);
+    $('switch-form').addEventListener('submit', addSwitchRule);
+    $('switch-default').addEventListener('change', changeSwitchDefault);
+    $('switch-rows').addEventListener('click', function (event) {
+      var button = event.target.closest ? event.target.closest('button[data-action="delete-switch"]') : null;
+      if (button) removeSwitchRule(button.getAttribute('data-index'));
+    });
     $('profile-cancel').addEventListener('click', function () {
       resetProfileForm();
       setStatus('profile-msg', '已取消编辑', '');

@@ -137,7 +137,7 @@ describe 'UI 页面（jsdom）', ->
       dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
       doc = dom.window.document
       panes = (el.getAttribute('data-pane') for el in doc.querySelectorAll('.nav-item'))
-      expect(panes).to.deep.equal ['general', 'servers', 'rules', 'location', 'signals', 'backup', 'about']
+      expect(panes).to.deep.equal ['general', 'servers', 'rules', 'switch', 'location', 'signals', 'backup', 'about']
       for pane in panes
         expect(doc.getElementById('pane-' + pane), pane).to.not.equal null
       dom.window.close()
@@ -362,4 +362,33 @@ describe 'UI 页面（jsdom）', ->
         waitFor((-> opts.getSiteProxyRules().length == 2), '导入未生效')
       .then ->
         expect(doc.getElementById('backup-msg').textContent).to.contain '新增 1'
+        dom.window.close()
+
+  describe 'options 自动切换', ->
+    it '显示 SwitchProfile 规则并可添加删除', ->
+      opts = makeOptions()
+      opts._options['+auto switch'] =
+        name: 'auto switch'
+        profileType: 'SwitchProfile'
+        color: '#99dd99'
+        rules: [{condition: {conditionType: 'HostWildcardCondition', pattern: '*.example.com'}, profileName: 'proxy'}]
+        defaultProfileName: 'direct'
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'switch')
+        waitFor((-> doc.getElementById('switch-profile').value == 'auto switch'), 'SwitchProfile 未选中')
+      .then ->
+        expect(doc.querySelectorAll('#switch-rows tr').length).to.equal 1
+        doc.getElementById('switch-type').value = 'HostWildcardCondition'
+        doc.getElementById('switch-pattern').value = '*.test.com'
+        doc.getElementById('switch-target').value = 'proxy'
+        doc.getElementById('switch-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
+        waitFor((-> opts._options['+auto switch'].rules.length == 2), '自动切换规则未添加')
+      .then ->
+        expect(doc.querySelectorAll('#switch-rows tr').length).to.equal 2
+        click(dom, doc.querySelector('#switch-rows button[data-action="delete-switch"]'))
+        waitFor((-> opts._options['+auto switch'].rules.length == 1), '自动切换规则未删除')
+      .then ->
         dom.window.close()

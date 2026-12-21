@@ -120,7 +120,7 @@ async function main() {
     panes: Array.from(document.querySelectorAll('.pane')).map(p => p.id),
     hasV2ray: /v2ray/i.test(document.body.innerText)
   }))()`);
-  check('左侧导航含全部 7 个分组', nav.items.length === 7, nav.items.join(','));
+  check('左侧导航含全部 8 个分组', nav.items.length === 8, nav.items.join(','));
   check('每个导航项都有对应内容面板',
     nav.items.every((n) => nav.panes.includes('pane-' + n)), nav.panes.join(','));
   check('界面已移除 v2rayNG 预设', nav.hasV2ray === false);
@@ -156,12 +156,14 @@ async function main() {
     let perm = null;
     try { perm = (await navigator.permissions.query({name: 'geolocation'})).state; } catch (e) {}
     const masked = /\\[native code\\]/.test(Date.prototype.getHours.toString());
-    return { tzo, lang, langs, tz, loc, coords, perm, masked };
+    const fmtHour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false }).format(new Date(0));
+    return { tzo, lang, langs, tz, loc, coords, perm, masked, fmtHour };
   })()`);
   console.log('页面探测:', JSON.stringify(probe));
 
   check('时区偏移被伪装为 UTC+9', probe.tzo === -540, 'getTimezoneOffset=' + probe.tzo);
   check('Intl 时区被伪装', probe.tz === 'Etc/GMT-9', 'timeZone=' + probe.tz);
+  check('Intl 实际格式化也按 UTC+9（不只看 resolvedOptions）', String(probe.fmtHour).indexOf('09') === 0, 'hour=' + probe.fmtHour);
   check('navigator.language 被伪装', probe.lang === 'ja-JP', 'language=' + probe.lang);
   check('navigator.languages 同步', Array.isArray(probe.langs) && probe.langs[0] === 'ja-JP',
     'languages=' + JSON.stringify(probe.langs));

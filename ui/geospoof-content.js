@@ -77,28 +77,43 @@
   }
 
   var rt = getRuntime();
-  if (!rt || typeof rt.sendMessage !== 'function') return;
+  if (!rt) return;
 
-  // 一次消息往返拿到位置与信号两份配置，避免两个独立请求。
+  function fromStored(items) {
+    var geo = (items && items.geoSpoof) || {};
+    var signals = (items && items.signalSpoof) || {};
+    return normalize({
+      enabled: geo.enabled === true,
+      lat: geo.lat, lng: geo.lng, accuracy: geo.accuracy, tzOffset: geo.tzOffset,
+      localeEnabled: signals.localeEnabled === true,
+      locale: signals.locale || '',
+      workerEnabled: signals.workerEnabled !== false,
+      webrtcEnabled: signals.webrtcEnabled === true,
+      antiFingerprint: signals.antiFingerprint !== false
+    });
+  }
+
+  // 直接读 chrome.storage.local：每个页面不再发一条消息，不会把 Service Worker
+  // 反复唤醒。只有 storage 不可用时才回退到消息。
+  var storage = null;
+  try { if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) storage = chrome.storage.local; } catch (e) {}
+  if (storage) {
+    try {
+      storage.get(['geoSpoof', 'signalSpoof'], function (items) {
+        if (chrome.runtime && chrome.runtime.lastError) return;
+        inject(fromStored(items), rt);
+      });
+      return;
+    } catch (e) {}
+  }
+
+  if (typeof rt.sendMessage !== 'function') return;
   try {
     var pending = rt.sendMessage({ method: 'getSpoofConfig' }, function (resp) {
       var data = resp && resp.result ? resp.result : resp;
       if (!data) return;
-      inject(normalize({
-        enabled: data.geo ? data.geo.enabled : false,
-        lat: data.geo ? data.geo.lat : 0,
-        lng: data.geo ? data.geo.lng : 0,
-        accuracy: data.geo ? data.geo.accuracy : 10,
-        tzOffset: data.geo ? data.geo.tzOffset : 0,
-        localeEnabled: data.signals ? data.signals.localeEnabled : false,
-        locale: data.signals ? data.signals.locale : '',
-        workerEnabled: data.signals ? data.signals.workerEnabled : true,
-        webrtcEnabled: data.signals ? data.signals.webrtcEnabled : false,
-        antiFingerprint: data.signals ? data.signals.antiFingerprint : true
-      }), rt);
+      inject(fromStored({ geoSpoof: data.geo, signalSpoof: data.signals }), rt);
     });
-    if (pending && typeof pending.then === 'function') {
-      pending.catch(function () {});
-    }
+    if (pending && typeof pending.then === 'function') pending.catch(function () {});
   } catch (e) {}
 })();

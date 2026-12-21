@@ -30,8 +30,9 @@ if (globalThis.navigator && /Android/i.test(globalThis.navigator.userAgent)){
   globalThis.POPUPHTMLURL = './popup/index.html'
 }
 
-// keepAlive
-setInterval(chrome.runtime.getPlatformInfo, 25 * 1000) //https://developer.chrome.com/docs/extensions/develop/migrate/to-service-workers
+// keepAlive 定时器已移除：它每 25 秒唤醒一次 Service Worker，
+// 让扩展常驻内存，占用明显。MV3 的 Service Worker 会按事件自动唤醒，
+// 顶层的 onMessage/tabs 监听器照常工作，不需要人为保活。
 
 function detectPrivateMode(cb) {
   var db, tempMode,on, off;

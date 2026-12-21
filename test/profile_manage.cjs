@@ -85,7 +85,7 @@ describe('Options#updateProfileProxy', () => {
 });
 
 describe('Options#addSiteProxyRule 自动应用', () => {
-  it('当前是 system 时，加规则会切到规则的目标代理', async () => {
+  it('当前是 system 时，加规则会切到 direct（不能切到规则目标代理）', async () => {
     const opts = newOptions({
       '+mine': makeFixed('mine', 'http', '1.2.3.4', 8080),
       siteProxyRules: []
@@ -96,8 +96,9 @@ describe('Options#addSiteProxyRule 自动应用', () => {
     opts.applyProfile = (name) => { applied.push(name); opts._currentProfileName = name; return Promise.resolve(); };
     await opts.addSiteProxyRule({ site: 'a.com', coverSubdomain: false, paths: [], profileName: 'mine' });
     // _setOptions 自身也会因规则变化触发一次 applyProfile，这里只关心最终落点
-    expect(applied).to.include('mine');
-    expect(opts._currentProfileName).to.equal('mine');
+    expect(applied).to.include('direct');
+    expect(applied).to.not.include('mine');
+    expect(opts._currentProfileName).to.equal('direct');
   });
 
   it('当前已是具体代理时不打扰用户的选择', async () => {
