@@ -349,6 +349,9 @@
       if (editingId) await send('updateSiteProxyRule', editingId, payload);
       else await send('addSiteProxyRule', payload);
       await reloadRules();
+      // 后台在 system 状态下会自动切到规则的目标代理，这里同步回来，
+      // 否则下拉框还停在 system，看着像没生效。
+      await loadGlobalProfile();
       resetForm();
       setStatus('form-msg', '已保存：' + site + ' → ' + profileName, 'ok');
     } catch (error) {
@@ -490,6 +493,8 @@
       renderProfiles();
       if (state.currentProfile === 'system') {
         setStatus('global-msg', '当前是 system：代理交还给浏览器，站点规则不会生效。请选择具体代理。', 'err');
+      } else {
+        setStatus('global-msg', '', '');
       }
     } catch (error) {
       setStatus('global-msg', error.message || '读取当前代理失败', 'err');

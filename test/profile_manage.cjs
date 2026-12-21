@@ -84,6 +84,50 @@ describe('Options#updateProfileProxy', () => {
   });
 });
 
+describe('Options#addSiteProxyRule 自动应用', () => {
+  it('当前是 system 时，加规则会切到规则的目标代理', async () => {
+    const opts = newOptions({
+      '+mine': makeFixed('mine', 'http', '1.2.3.4', 8080),
+      siteProxyRules: []
+    });
+    opts._currentProfileName = 'system';
+    opts.proxyImpl = { applyProfile: () => Promise.resolve() };
+    const applied = [];
+    opts.applyProfile = (name) => { applied.push(name); opts._currentProfileName = name; return Promise.resolve(); };
+    await opts.addSiteProxyRule({ site: 'a.com', coverSubdomain: false, paths: [], profileName: 'mine' });
+    // _setOptions 自身也会因规则变化触发一次 applyProfile，这里只关心最终落点
+    expect(applied).to.include('mine');
+    expect(opts._currentProfileName).to.equal('mine');
+  });
+
+  it('当前已是具体代理时不打扰用户的选择', async () => {
+    const opts = newOptions({
+      '+mine': makeFixed('mine', 'http', '1.2.3.4', 8080),
+      siteProxyRules: []
+    });
+    opts._currentProfileName = 'direct';
+    opts.proxyImpl = { applyProfile: () => Promise.resolve() };
+    const applied = [];
+    opts.applyProfile = (name) => { applied.push(name); return Promise.resolve(); };
+    await opts.addSiteProxyRule({ site: 'a.com', coverSubdomain: false, paths: [], profileName: 'mine' });
+    expect(applied).to.not.include('mine');
+  });
+
+  it('总开关关闭时不自动切换', async () => {
+    const opts = newOptions({
+      '+mine': makeFixed('mine', 'http', '1.2.3.4', 8080),
+      siteProxyEnabled: false,
+      siteProxyRules: []
+    });
+    opts._currentProfileName = 'system';
+    opts.proxyImpl = { applyProfile: () => Promise.resolve() };
+    const applied = [];
+    opts.applyProfile = (name) => { applied.push(name); return Promise.resolve(); };
+    await opts.addSiteProxyRule({ site: 'a.com', coverSubdomain: false, paths: [], profileName: 'mine' });
+    expect(applied).to.not.include('mine');
+  });
+});
+
 describe('Options#deleteProfile', () => {
   it('删除自定义代理并连带移除引用它的站点规则', async () => {
     const opts = newOptions({

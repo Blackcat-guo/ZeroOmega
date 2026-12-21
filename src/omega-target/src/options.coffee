@@ -1180,7 +1180,31 @@ class Options
     return Promise.reject(normalized.error) if normalized.error
     rules = @getSiteProxyRules()
     rules.push(normalized.rule)
-    @_setOptions({'siteProxyRules': rules}).then => normalized.rule
+    @_setOptions({'siteProxyRules': rules}).then =>
+      @_ensureSiteProxyApplied()
+      normalized.rule
+
+  ###*
+  # 站点规则要生效，当前 profile 不能是 system：system 会把代理控制权交还
+  # 浏览器，PAC 根本不会写入，规则全部静默失效。加规则时若正处在 system，
+  # 自动切到规则自身的目标代理，让"装完加一条规则就能用"成立。
+  ###
+  _ensureSiteProxyApplied: ->
+    return Promise.resolve() unless @_options['siteProxyEnabled'] != false
+    return Promise.resolve() unless @proxyImpl?.applyProfile?
+    current = @_currentProfileName
+    return Promise.resolve() if current and current != 'system'
+    rules = @getSiteProxyRules()
+    target = null
+    for rule in rules
+      if rule.profileName and OmegaPac.Profiles.byName(rule.profileName, @_options)
+        target = rule.profileName
+        break
+    target ?= 'direct'
+    Promise.resolve().then(=>
+      @applyProfile(target)
+    ).catch (error) =>
+      @log.error('_ensureSiteProxyApplied ==>', error)
 
   ###*
   # Remove the site proxy whitelist rule with the given id.

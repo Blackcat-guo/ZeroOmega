@@ -65,6 +65,7 @@ npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 npm run build:chrome
 npm run e2e:chrome   # 16 项检查：PAC 写入、命中走代理、非命中直连、子域名、规则热更新、总开关
 npm run e2e:setup    # 13 项检查：全新安装 → 界面填代理 → 选全局代理 → 加规则 → 真实分流
+npm run e2e:fresh    # 4 项检查：全新安装只加一条规则即可走代理（system 默认自动切到目标代理）
 npm run e2e:spoof    # 14 项检查：侧栏导航、时区/语言/Geolocation/权限/反指纹、Accept-Language、弹窗宽度
 npm run e2e:shots    # 输出 options / popup 多宽度截图到 tools/e2e/shots/
 npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固定
