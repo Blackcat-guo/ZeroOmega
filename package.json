@@ -11,6 +11,7 @@
     "verify:chrome": "node build/validate.js chrome",
     "package:chrome": "npm run build:chrome && npm run verify:chrome && cd dist-chrome && zip -qr ../ZeroOmega-Chrome-Mobile.zip .",
     "e2e:chrome": "node tools/e2e/run.js",
+    "e2e:setup": "node tools/e2e/setup-flow.js",
     "e2e:shots": "node tools/e2e/shots.js",
     "e2e:popup": "node tools/e2e/popup-scroll.js"
   },

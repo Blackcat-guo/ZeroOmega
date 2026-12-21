@@ -179,6 +179,18 @@
         send('getSiteProxyProfiles').then(function (profiles) {
           state.profiles = profiles || [];
           renderProfiles();
+          renderProfileList();
+          renderGlobalProfile(state.currentProfile);
+        }).catch(function () {});
+      }
+      // 任何 profile 增删改都刷新代理列表，弹窗或另一标签页的改动才能同步。
+      var profileKeys = Object.keys(changes).filter(function (key) { return key.charAt(0) === '+'; });
+      if (profileKeys.length) {
+        send('getSiteProxyProfiles').then(function (profiles) {
+          state.profiles = profiles || [];
+          renderProfiles();
+          renderProfileList();
+          renderGlobalProfile(state.currentProfile);
         }).catch(function () {});
       }
     });
@@ -359,6 +371,53 @@
     setStatus('backup-msg', '导入完成：新增 ' + added + ' 条，跳过 ' + skipped + ' 条。', added ? 'ok' : 'err');
   }
 
+  // ---- 全局代理选择 ----
+  // 站点规则依赖 PAC 下发；当前 profile 为 system 时代理会被 clear 给浏览器，
+  // 站点规则不会生效，所以这里必须能切换全局代理。
+  function renderGlobalProfile(current) {
+    var select = $('global-profile');
+    select.textContent = '';
+    state.profiles.forEach(function (profile) {
+      var option = doc.createElement('option');
+      option.value = profile.name;
+      option.textContent = profile.name;
+      if (profile.profileType) option.title = profile.profileType;
+      select.appendChild(option);
+    });
+    var names = state.profiles.map(function (p) { return p.name; });
+    if (current && names.indexOf(current) >= 0) select.value = current;
+    else if (names.length) select.value = names[0];
+    select.disabled = names.length === 0;
+  }
+
+  async function loadGlobalProfile() {
+    try {
+      var st = await send('getState', { currentProfileName: '', isSystemProfile: false });
+      state.currentProfile = (st && st.currentProfileName) || '';
+      renderGlobalProfile(state.currentProfile);
+      if (state.currentProfile === 'system') {
+        setStatus('global-msg', '当前是 system：代理交还给浏览器，站点规则不会生效。请选择具体代理。', 'err');
+      }
+    } catch (error) {
+      setStatus('global-msg', error.message || '读取当前代理失败', 'err');
+    }
+  }
+
+  async function changeGlobalProfile() {
+    var name = $('global-profile').value;
+    if (!name) return;
+    try {
+      await send('applyProfile', name);
+      state.currentProfile = name;
+      setStatus('global-msg', name === 'system'
+        ? '已切换为 system：站点规则将不会生效'
+        : '已切换为 ' + name, name === 'system' ? 'err' : 'ok');
+    } catch (error) {
+      setStatus('global-msg', error.message || '切换失败', 'err');
+      renderGlobalProfile(state.currentProfile);
+    }
+  }
+
   async function addPreset(name, scheme, port) {
     if (state.profiles.some(function (profile) { return profile.name === name; })) {
       setStatus('preset-msg', '已存在：' + name, 'err');
@@ -373,10 +432,199 @@
       });
       state.profiles = (await send('getSiteProxyProfiles')) || [];
       renderProfiles();
+      renderProfileList();
       $('profile').value = name;
       setStatus('preset-msg', '已添加 ' + name + '，可在目标代理中选择。', 'ok');
     } catch (error) {
       setStatus('preset-msg', error.message || '添加失败', 'err');
+    }
+  }
+
+  // ---- 代理服务器管理 ----
+  // 站点规则只能引用已存在的 profile，所以这里必须能建/改/删代理本身，
+  // 否则全新安装后只剩内置的 direct / system / 示例 proxy，无法填入自己的地址。
+  function setProfileMessage(text, tone) {
+    var msg = $('profile-msg');
+    msg.textContent = text || '';
+    msg.className = 'msg ' + (tone || '');
+  }
+
+  function normalizePort(raw) {
+    var port = Number(String(raw || '').trim());
+    if (!isFinite(port) || port < 1 || port > 65535 || Math.floor(port) !== port) return null;
+    return port;
+  }
+
+  function normalizeHost(raw) {
+    var host = String(raw || '').trim().toLowerCase();
+    if (!host) return '';
+    if (host.indexOf('://') >= 0) {
+      try { host = new URL(host).hostname; } catch (error) { return ''; }
+    }
+    host = host.split('/')[0].split('?')[0].split('#')[0];
+    return host.replace(/:\d+$/, '');
+  }
+
+  function proxyOf(profile) {
+    if (!profile) return null;
+    // 后台返回的是精简视图（proxy 字段），旧路径仍兼容完整 profile 对象。
+    if (profile.proxy) return profile.proxy;
+    if (profile.fallbackProxy) return profile.fallbackProxy;
+    if (profile.proxyForHttps) return profile.proxyForHttps;
+    if (profile.proxyForHttp) return profile.proxyForHttp;
+    return null;
+  }
+
+  function findProfile(name) {
+    return state.profiles.filter(function (p) { return p.name === name; })[0] || null;
+  }
+
+  function renderProfileList() {
+    var list = $('profile-list');
+    list.textContent = '';
+    state.profiles.forEach(function (profile) {
+      var item = doc.createElement('li');
+      item.className = 'profile-item';
+
+      var name = doc.createElement('span');
+      name.className = 'pname';
+      name.textContent = profile.name;
+      item.appendChild(name);
+
+      if (profile.builtin) {
+        var tag = doc.createElement('span');
+        tag.className = 'pbuiltin';
+        tag.textContent = '内置';
+        item.appendChild(tag);
+      }
+
+      var addr = doc.createElement('span');
+      addr.className = 'paddr';
+      var p = proxyOf(profile);
+      if (p) {
+        addr.textContent = p.scheme + '://' + p.host + ':' + p.port;
+      } else if (profile.profileType === 'FixedProfile') {
+        addr.textContent = '未设置地址';
+      } else {
+        addr.textContent = profile.profileType;
+      }
+      item.appendChild(addr);
+
+      var actions = doc.createElement('span');
+      actions.className = 'pactions';
+      // 固定代理一律可编辑：地址缺失时正好用它补上。
+      if (profile.profileType === 'FixedProfile') {
+        var edit = doc.createElement('button');
+        edit.type = 'button';
+        edit.className = 'small';
+        edit.textContent = '编辑';
+        edit.setAttribute('data-action', 'edit-profile');
+        edit.setAttribute('data-name', profile.name);
+        actions.appendChild(edit);
+      }
+      if (!profile.builtin) {
+        var del = doc.createElement('button');
+        del.type = 'button';
+        del.className = 'danger small';
+        del.textContent = '删除';
+        del.setAttribute('data-action', 'delete-profile');
+        del.setAttribute('data-name', profile.name);
+        actions.appendChild(del);
+      }
+      item.appendChild(actions);
+      list.appendChild(item);
+    });
+  }
+
+  function resetProfileForm() {
+    state.editingProfile = null;
+    $('profile-name').value = '';
+    $('profile-name').disabled = false;
+    $('profile-scheme').value = 'http';
+    $('profile-host').value = '';
+    $('profile-port').value = '';
+    $('profile-save').textContent = '保存代理';
+    $('profile-cancel').hidden = true;
+  }
+
+  function beginEditProfile(name) {
+    var profile = findProfile(name);
+    if (!profile) return;
+    var p = proxyOf(profile) || { scheme: 'http', host: '', port: '' };
+    state.editingProfile = name;
+    $('profile-name').value = profile.name;
+    $('profile-name').disabled = true;
+    $('profile-scheme').value = p.scheme || 'http';
+    $('profile-host').value = p.host || '';
+    $('profile-port').value = p.port || '';
+    $('profile-save').textContent = '保存修改';
+    $('profile-cancel').hidden = false;
+    setProfileMessage('正在编辑：' + profile.name, '');
+    $('profile-host').focus();
+  }
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    var editing = state.editingProfile;
+    var name = String($('profile-name').value || '').trim();
+    var host = normalizeHost($('profile-host').value);
+    var port = normalizePort($('profile-port').value);
+    var scheme = $('profile-scheme').value;
+
+    if (!name) { setProfileMessage('请填写代理名称', 'err'); $('profile-name').focus(); return; }
+    if (!host) { setProfileMessage('请填写主机，例如 127.0.0.1', 'err'); $('profile-host').focus(); return; }
+    if (!port) { setProfileMessage('端口需为 1 ~ 65535 的整数', 'err'); $('profile-port').focus(); return; }
+    if (!editing && findProfile(name)) {
+      setProfileMessage('名称已存在：' + name, 'err');
+      return;
+    }
+
+    var proxy = { scheme: scheme, host: host, port: port };
+    $('profile-save').disabled = true;
+    try {
+      if (editing) {
+        await send('updateProfileProxy', editing, proxy);
+      } else {
+        await send('addProfile', {
+          name: name, profileType: 'FixedProfile', color: '#7fb2f0',
+          fallbackProxy: proxy, bypassList: []
+        });
+      }
+      state.profiles = (await send('getSiteProxyProfiles')) || [];
+      state.rules = (await send('getSiteProxyRules')) || [];
+      renderProfiles();
+      renderProfileList();
+      renderTable();
+      renderGlobalProfile(state.currentProfile);
+      if (!editing) $('profile').value = name;
+      setProfileMessage(editing ? '已更新 ' + editing : '已添加 ' + name, 'ok');
+      resetProfileForm();
+    } catch (error) {
+      setProfileMessage(error.message || '保存失败', 'err');
+    } finally {
+      $('profile-save').disabled = false;
+    }
+  }
+
+  async function deleteProfile(name) {
+    var used = state.rules.filter(function (rule) { return rule.profileName === name; }).length;
+    var hint = used
+      ? '删除代理「' + name + '」？它正被 ' + used + ' 条站点规则使用，这些规则会一并删除。'
+      : '删除代理「' + name + '」？';
+    if (!confirm(hint)) return;
+    try {
+      var result = await send('deleteProfile', name);
+      state.profiles = (await send('getSiteProxyProfiles')) || [];
+      state.rules = (await send('getSiteProxyRules')) || [];
+      renderProfiles();
+      renderProfileList();
+      renderTable();
+      renderGlobalProfile(state.currentProfile);
+      var dropped = result && result.removedRules;
+      setProfileMessage('已删除 ' + name + (dropped ? '，同时移除了 ' + dropped + ' 条规则' : ''), 'ok');
+      if (state.editingProfile === name) resetProfileForm();
+    } catch (error) {
+      setProfileMessage(error.message || '删除失败', 'err');
     }
   }
 
@@ -451,7 +699,9 @@
       $('subresource-enabled').checked = results[3] !== false;
       renderProfiles();
       renderTable();
+      renderProfileList();
       watchExternalChanges();
+      await loadGlobalProfile();
       await loadGeoSpoof();
     } catch (error) {
       setMessage(error.message || '读取配置失败，请打开 ZeroOmega 后台后重试。', 'err');
@@ -478,6 +728,19 @@
     $('import-rules').addEventListener('click', importRules);
     $('preset-http').addEventListener('click', function () { addPreset('v2rayNG HTTP', 'http', 10809); });
     $('preset-socks').addEventListener('click', function () { addPreset('v2rayNG SOCKS5', 'socks5', 10808); });
+    $('profile-form').addEventListener('submit', saveProfile);
+    $('global-profile').addEventListener('change', changeGlobalProfile);
+    $('profile-cancel').addEventListener('click', function () {
+      resetProfileForm();
+      setProfileMessage('已取消编辑', '');
+    });
+    $('profile-list').addEventListener('click', function (event) {
+      var button = event.target.closest ? event.target.closest('button[data-action]') : null;
+      if (!button) return;
+      var name = button.getAttribute('data-name');
+      if (button.getAttribute('data-action') === 'edit-profile') beginEditProfile(name);
+      else deleteProfile(name);
+    });
     $('rule-rows').addEventListener('click', function (event) {
       var button = event.target.closest ? event.target.closest('button[data-action]') : null;
       if (!button) return;

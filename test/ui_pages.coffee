@@ -25,7 +25,11 @@ waitFor = (predicate, message, timeout = 3000) ->
 makeOptions = ->
   opts = new Options(new Storage(), new Storage(), Log)
   opts._options =
-    '+proxy': {name: 'proxy', profileType: 'FixedProfile'}
+    '+proxy':
+      name: 'proxy'
+      profileType: 'FixedProfile'
+      fallbackProxy: {scheme: 'http', host: '1.2.3.4', port: 8080}
+      bypassList: []
     siteProxyRules: []
   opts
 
@@ -224,4 +228,58 @@ describe 'UI 页面（jsdom）', ->
         expect(profile.fallbackProxy.port).to.equal 10809
         expect(profile.fallbackProxy.host).to.equal '127.0.0.1'
         dom.window.close()
+
+    it '在选项页新建代理后可直接用于站点规则', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      .then ->
+        doc.getElementById('profile-name').value = '我的代理'
+        doc.getElementById('profile-scheme').value = 'socks5'
+        doc.getElementById('profile-host').value = '127.0.0.1'
+        doc.getElementById('profile-port').value = '10808'
+        doc.getElementById('profile-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
+        waitFor((-> !!opts._options['+我的代理']), '代理未创建')
+      .then ->
+        created = opts._options['+我的代理']
+        expect(created.profileType).to.equal 'FixedProfile'
+        expect(created.fallbackProxy).to.deep.equal {scheme: 'socks5', host: '127.0.0.1', port: 10808}
+        waitFor((-> doc.getElementById('profile').value == '我的代理'), '新代理未被选中')
+      .then ->
+        expect(doc.querySelectorAll('#profile-list .profile-item').length).to.be.above 0
+        dom.window.close()
+
+    it '编辑代理地址后写入新端口', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      .then ->
+        click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="proxy"]'))
+        expect(doc.getElementById('profile-name').value).to.equal 'proxy'
+        doc.getElementById('profile-port').value = '7890'
+        doc.getElementById('profile-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
+        waitFor((-> opts._options['+proxy'].fallbackProxy.port == 7890), '端口未更新')
+      .then ->
+        expect(doc.getElementById('profile-name').disabled).to.equal false
+        dom.window.close()
+
+    it '删除代理会连带移除引用它的规则', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('empty').hidden == false), '空状态未显示')
+      .then ->
+        doc.getElementById('site').value = 'example.com'
+        doc.getElementById('profile').value = 'proxy'
+        doc.getElementById('rule-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}))
+        waitFor((-> opts.getSiteProxyRules().length == 1), '规则未添加')
+      .then ->
+        click(dom, doc.querySelector('#profile-list button[data-action="delete-profile"][data-name="proxy"]'))
+        waitFor((-> !opts._options['+proxy']), '代理未删除')
+      .then ->
+        expect(opts.getSiteProxyRules().length).to.equal 0
+        dom.window.close()
+
 

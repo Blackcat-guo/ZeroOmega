@@ -7,6 +7,7 @@
 ## 功能
 
 - **站点代理白名单**：在弹窗里为当前站点选择代理，一条规则即可覆盖该站点。
+- **代理管理**：选项页可直接新建 / 编辑 / 删除代理（HTTP、HTTPS、SOCKS4、SOCKS5），并切换全局代理；删除代理时会连带清理引用它的站点规则。
 - **子链接覆盖**：
   - 勾选「覆盖子域名」：规则对 `*.example.com` 生效（含 `example.com` 本身）。
   - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
@@ -52,6 +53,7 @@ npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 ```bash
 npm run build:chrome
 npm run e2e:chrome   # 16 项检查：PAC 写入、命中走代理、非命中直连、子域名、规则热更新、总开关
+npm run e2e:setup    # 13 项检查：全新安装 → 界面填代理 → 选全局代理 → 加规则 → 真实分流
 npm run e2e:shots    # 输出 options / popup 多宽度截图到 tools/e2e/shots/
 npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固定
 ```
@@ -76,9 +78,20 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 
 ## 在 Chrome 中加载
 
-- 桌面 Chrome / Chromium：打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `dist-chrome/`。
+1. 下载本仓库的 `ZeroOmega-Chrome-Mobile.zip`（或自行 `npm run build:chrome` 后使用 `dist-chrome/`）。
+2. 打开 `chrome://extensions`，右上角开启「开发者模式」。
+3. 点「加载已解压的扩展程序」，选择解压后的目录（内含 `manifest.json` 的那一层）。
+
+首次使用需要三步，缺一步规则都不会生效：
+
+1. 点扩展图标 →「管理全部站点代理」进入选项页。
+2. 在「代理服务器」里填自己的代理地址（本机 v2ray / Clash / SS 客户端如 `127.0.0.1:10809`，或远程代理），保存。
+3. 在「全局代理」里选刚建的代理。**全新安装默认是 `system`，此时代理控制权交还浏览器，PAC 不会写入，站点规则全部失效**；选项页会直接给出这条提示。
+4. 之后在「添加规则」里填站点、选目标代理即可。
+
+- 桌面 Chrome / Chromium：按上面步骤加载 `dist-chrome/`。
 - 手机端：Chrome for Android 官方版目前不提供扩展安装入口；`com.chrome.dev`（Chrome Dev）是否可用取决于该版本是否开启扩展支持。若设置或 `chrome://extensions` 出现扩展入口，可把 `dist-chrome/` 目录导入；若没有入口，需要换用支持 Chrome 扩展的 Chromium 分支（如 Kiwi、Edge Canary 等）。
-- Chrome 版站点规则写入 `chrome.proxy.settings` 的 PAC：命中站点走规则指定的 profile，其他站点回退默认 profile。由于 Chrome 没有 `proxy.onRequest`，第三方子资源继承不会像 Firefox 那样逐请求生效；需要覆盖第三方资源域名时请把对应域名也加入站点规则。
+- Chrome 版站点规则写入 `chrome.proxy.settings` 的 PAC：命中站点走规则指定的 profile，其他站点回退全局代理。由于 Chrome 没有 `proxy.onRequest`，第三方子资源继承不会像 Firefox 那样逐请求生效；需要覆盖第三方资源域名时请把对应域名也加入站点规则。
 - Chrome 的 PAC 是**静态写入**的，没有逐请求回调，因此实现上有两处必须特别注意（已修复并有回归测试）：
   - 当站点白名单有效时，即使当前 profile 是 `DirectProfile` 或 `FixedProfile`，也必须改走 `pac_script` 模式。直接下发 `mode: 'direct'` / `mode: 'fixed_servers'` 会让规则被静默忽略——这两种模式只能表达「全部直连 / 全部走代理」，无法按站点分流。
   - `siteProxyRules` / `siteProxyEnabled` / `siteProxySubresourceEnabled` 不是 profile key，改动它们不会触发上游 `_setOptions` 的 profile 变更逻辑。已显式监听这三个 key，变化后重新下发 PAC，否则新增规则要等切换 profile 才生效。

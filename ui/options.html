@@ -255,6 +255,29 @@
   .empty { margin: 8px 0 0; color: var(--fg-secondary); font-size: 13px; }
   .footnote { margin: 10px 0 0; color: var(--fg-secondary); font-size: 12.5px; }
   .footnote code { font-size: 12px; }
+  .profile-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
+  .profile-list:empty { display: none; }
+  .profile-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    background: var(--bg-elev);
+    font-size: 13.5px;
+  }
+  .profile-item .pname { font-weight: 600; overflow-wrap: anywhere; }
+  .profile-item .paddr { color: var(--fg-secondary); font-size: 12.5px; overflow-wrap: anywhere; }
+  .profile-item .pbuiltin {
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--fill-soft);
+    color: var(--fg-secondary);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .profile-item .pactions { margin-left: auto; display: flex; gap: 6px; flex: none; }
   [hidden] { display: none !important; }
 
   @media (max-width: 700px) {
@@ -278,6 +301,15 @@
       </div>
       <span id="count" class="chip">0 条规则</span>
     </header>
+
+    <section class="card">
+      <h2>全局代理</h2>
+      <p class="footnote" style="margin-top: 0;">没有命中站点规则时使用的代理。选「system」表示交还给系统设置；站点规则要生效，这里不能是 system。</p>
+      <label class="field" for="global-profile"><span>当前使用的代理</span>
+        <div class="select"><select id="global-profile"></select></div>
+      </label>
+      <p id="global-msg" class="msg status-row" role="status" aria-live="polite"></p>
+    </section>
 
     <section class="card">
       <h2>代理总开关</h2>
@@ -371,6 +403,37 @@
       </div>
       <p id="empty" class="empty" hidden>还没有规则。在上方填写站点并选择代理即可添加。</p>
       <p class="footnote">规则保存在浏览器本地存储中，仅对 http / https 请求生效。</p>
+    </section>
+
+    <section class="card">
+      <h2>代理服务器</h2>
+      <p class="footnote" style="margin-top: 0;">在这里填写自己的代理地址（本机 v2ray / Clash / Shadowsocks 客户端，或远程代理）。添加后即可在上方「目标代理」中选用。</p>
+      <form id="profile-form" novalidate>
+        <div class="grid form-grid">
+          <label class="field" for="profile-name"><span>名称</span>
+            <input id="profile-name" type="text" autocomplete="off" spellcheck="false" placeholder="例如 我的代理">
+          </label>
+          <label class="field" for="profile-scheme"><span>类型</span>
+            <div class="select"><select id="profile-scheme">
+              <option value="http">HTTP / HTTPS 代理</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="socks4">SOCKS4</option>
+            </select></div>
+          </label>
+          <label class="field" for="profile-host"><span>主机</span>
+            <input id="profile-host" type="text" autocomplete="off" spellcheck="false" placeholder="127.0.0.1">
+          </label>
+          <label class="field" for="profile-port"><span>端口</span>
+            <input id="profile-port" type="number" min="1" max="65535" step="1" inputmode="numeric" placeholder="10809">
+          </label>
+        </div>
+        <div class="actions">
+          <button id="profile-save" class="primary" type="submit">保存代理</button>
+          <button id="profile-cancel" type="button" hidden>取消编辑</button>
+          <span id="profile-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
+      </form>
+      <ul id="profile-list" class="profile-list"></ul>
     </section>
 
     <section class="card">

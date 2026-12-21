@@ -1019,7 +1019,9 @@ class Options
   ###*
   # Return the profiles selectable as site proxy targets.
   # Built-in profiles come first, then custom profiles, each sorted by name.
-  # @returns {Array.<{name: String, profileType: String, builtin: Boolean}>}
+  # FixedProfiles also carry their endpoint so callers can display or edit it.
+  # @returns {Array.<{name: String, profileType: String, builtin: Boolean,
+  #   proxy: ?{scheme: String, host: String, port: Number}}>}
   ###
   getSiteProxyProfiles: ->
     profiles = []
@@ -1028,10 +1030,20 @@ class Options
       return unless profile?.name
       return if seen[profile.name]
       seen[profile.name] = true
-      profiles.push
+      entry =
         name: profile.name
         profileType: profile.profileType
         builtin: !!OmegaPac.Profiles.builtinProfiles[key]
+        proxy: null
+      if profile.profileType == 'FixedProfile'
+        endpoint = profile.fallbackProxy or profile.proxyForHttps or
+          profile.proxyForHttp or profile.proxyForFtp
+        if endpoint
+          entry.proxy =
+            scheme: endpoint.scheme
+            host: endpoint.host
+            port: endpoint.port
+      profiles.push entry
     profiles.sort (a, b) ->
       return -1 if a.builtin and not b.builtin
       return 1 if b.builtin and not a.builtin
@@ -1289,6 +1301,67 @@ class Options
       changes = {}
       changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
       @_setOptions(changes)
+
+  ###*
+  # Update an existing FixedProfile's proxy endpoint in place.
+  # Only the proxy endpoint is touched so unrelated settings (bypassList,
+  # color, revision history) are preserved.
+  # @param {String} name The profile name.
+  # @param {{scheme: String, host: String, port: Number}} proxy The new endpoint.
+  # @returns {Promise<{}>} The updated profile.
+  ###
+  updateProfileProxy: (name, proxy) ->
+    @log.method('Options#updateProfileProxy', this, arguments)
+    profile = OmegaPac.Profiles.byName(name, @_options)
+    return Promise.reject(new Options.ProfileNotExistError(name)) unless profile
+    unless profile.profileType == 'FixedProfile'
+      return Promise.reject(
+        new Error('只能编辑固定代理（FixedProfile），当前类型为 ' + profile.profileType))
+    scheme = proxy?.scheme
+    host = proxy?.host
+    port = Number(proxy?.port)
+    unless scheme in ['http', 'https', 'socks4', 'socks5']
+      return Promise.reject(new Error('不支持的代理类型：' + scheme))
+    unless typeof host == 'string' and host.length > 0
+      return Promise.reject(new Error('代理主机不能为空'))
+    unless isFinite(port) and port >= 1 and port <= 65535
+      return Promise.reject(new Error('代理端口需在 1 ~ 65535 之间'))
+    updated = JSON.parse(JSON.stringify(profile))
+    # 统一写到 fallbackProxy，并清掉按协议单独设置的分支，
+    # 否则旧的 proxyForHttp 等会覆盖新地址。
+    delete updated['proxyForHttp']
+    delete updated['proxyForHttps']
+    delete updated['proxyForFtp']
+    updated['fallbackProxy'] = {scheme: scheme, host: host, port: port}
+    OmegaPac.Profiles.updateRevision(updated)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(name)] = updated
+    @_setOptions(changes).then -> updated
+
+  ###*
+  # Delete a profile. Built-in profiles cannot be deleted.
+  # Site proxy rules referencing it are removed as well so no rule is left
+  # pointing at a profile that no longer exists.
+  # @param {String} name The profile name.
+  # @returns {Promise<{removedRules: Number}>} How many rules were dropped.
+  ###
+  deleteProfile: (name) ->
+    @log.method('Options#deleteProfile', this, arguments)
+    profile = OmegaPac.Profiles.byName(name, @_options)
+    return Promise.reject(new Options.ProfileNotExistError(name)) unless profile
+    key = OmegaPac.Profiles.nameAsKey(name)
+    if OmegaPac.Profiles.builtinProfiles[key]
+      return Promise.reject(new Error('内置代理不可删除：' + name))
+    if @_currentProfileName == name
+      return Promise.reject(
+        new Error('这是当前正在使用的代理，请先切换到其他代理再删除'))
+    rules = @getSiteProxyRules()
+    remaining = rules.filter (rule) -> rule.profileName != name
+    removedRules = rules.length - remaining.length
+    changes = {}
+    changes[key] = undefined
+    changes['siteProxyRules'] = remaining if removedRules > 0
+    @_setOptions(changes).then -> {removedRules: removedRules}
 
   ###*
   # Get the matching results of a request
