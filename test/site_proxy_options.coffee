@@ -189,7 +189,7 @@ describe 'Options#siteProxySubresourceEnabled & geoSpoof', ->
 
   it 'geoSpoof 缺省关闭并给出默认数值', ->
     cfg = newOptions().getGeoSpoofConfig()
-    expect(cfg).to.deep.equal {enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0}
+    expect(cfg).to.deep.equal {enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0, scopeMode: 'all', scopeList: [], siteLocations: []}
 
   it 'geoSpoof 保存后可读回，越界值被拒绝', ->
     opts = newOptions()

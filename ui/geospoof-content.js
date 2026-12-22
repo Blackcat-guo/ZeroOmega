@@ -35,6 +35,46 @@
     return cfg && (cfg.enabled === true || cfg.localeEnabled === true);
   }
 
+  // GeoSpoof 的站点模式：all / allowlist / denylist。
+  // 语法：example.com（含子域）、*.example.com（仅子域）、=mail.example.com（仅该地址）。
+  function hostMatches(pattern, host) {
+    pattern = String(pattern || '').trim().toLowerCase();
+    host = String(host || '').toLowerCase();
+    if (!pattern || !host) return false;
+    if (pattern.charAt(0) === '=') return host === pattern.slice(1);
+    if (pattern.indexOf('*.') === 0) {
+      var suffix = pattern.slice(1);
+      return host.length > suffix.length && host.slice(-suffix.length) === suffix;
+    }
+    if (pattern.indexOf('*') >= 0) return false;
+    return host === pattern || (host.length > pattern.length && host.slice(-(pattern.length + 1)) === '.' + pattern);
+  }
+
+  function inScope(geo, host) {
+    var mode = geo && geo.scopeMode;
+    if (mode !== 'allowlist' && mode !== 'denylist') return true;
+    var list = (geo && geo.scopeList) || [];
+    var hit = false;
+    for (var i = 0; i < list.length; i++) if (hostMatches(list[i], host)) { hit = true; break; }
+    return mode === 'allowlist' ? hit : !hit;
+  }
+
+  function pickSiteLocation(geo, host) {
+    var list = (geo && geo.siteLocations) || [];
+    var best = null, bestScore = -1;
+    for (var i = 0; i < list.length; i++) {
+      var loc = list[i];
+      var pats = (loc && loc.patterns) || [];
+      for (var j = 0; j < pats.length; j++) {
+        if (!hostMatches(pats[j], host)) continue;
+        var p = String(pats[j]);
+        var score = p.replace('=', '').length + (p.charAt(0) === '=' ? 1000 : 0) - (p.indexOf('*.') === 0 ? 1 : 0);
+        if (score > bestScore) { bestScore = score; best = loc; }
+      }
+    }
+    return best;
+  }
+
   function getRuntime() {
     try {
       if (typeof chrome !== 'undefined' && chrome.runtime) return chrome.runtime;
@@ -82,7 +122,10 @@
   function fromStored(items) {
     var geo = (items && items.geoSpoof) || {};
     var signals = (items && items.signalSpoof) || {};
-    return normalize({
+    var host = '';
+    try { host = String(location.hostname || '').toLowerCase(); } catch (e) {}
+    if (!inScope(geo, host)) return null;
+    var cfg = normalize({
       enabled: geo.enabled === true,
       lat: geo.lat, lng: geo.lng, accuracy: geo.accuracy, tzOffset: geo.tzOffset,
       localeEnabled: signals.localeEnabled === true,
@@ -91,6 +134,14 @@
       webrtcEnabled: signals.webrtcEnabled === true,
       antiFingerprint: signals.antiFingerprint !== false
     });
+    var site = pickSiteLocation(geo, host);
+    if (site) {
+      cfg.lat = Number(site.lat);
+      cfg.lng = Number(site.lng);
+      if (site.accuracy != null) cfg.accuracy = Number(site.accuracy);
+      cfg.tzOffset = Number(site.tzOffset);
+    }
+    return cfg;
   }
 
   // 直接读 chrome.storage.local：每个页面不再发一条消息，不会把 Service Worker

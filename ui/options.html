@@ -472,6 +472,27 @@
         </div>
         <p id="enabled-msg" class="msg status-row" role="status" aria-live="polite"></p>
       </div>
+      <div class="card">
+        <h3>其他设置</h3>
+        <label class="field" for="startup-profile"><span>启动时使用的代理</span>
+          <div class="select"><select id="startup-profile"></select></div>
+        </label>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="refresh-on-change">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">切换代理后刷新当前页<span class="switch-sub">原版 -refreshOnProfileChange</span></span>
+          </label>
+        </div>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="badge-text">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">图标角标显示代理名<span class="switch-sub">原版 -showResultProfileOnActionBadgeText</span></span>
+          </label>
+        </div>
+        <p id="general-settings-msg" class="msg status-row" role="status" aria-live="polite"></p>
+      </div>
     </section>
 
     <!-- 代理服务器 -->
@@ -599,6 +620,10 @@
                 <option value="UrlRegexCondition">URL 正则</option>
                 <option value="KeywordCondition">关键字</option>
                 <option value="BypassCondition">绕过代理（Bypass）</option>
+                <option value="IpCondition">IP / CIDR（1.2.3.4/24）</option>
+                <option value="HostLevelsCondition">域名层数（2~4）</option>
+                <option value="WeekdayCondition">星期（0,1,2…，0=周日）</option>
+                <option value="TimeCondition">时间段（9~18）</option>
               </select></div>
             </label>
             <label class="field" for="switch-pattern"><span>匹配模式</span>
@@ -653,6 +678,24 @@
           <button id="geo-clear" type="button">清除伪装</button>
           <span id="geo-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
+      </div>
+      <div class="card">
+        <h3>作用范围</h3>
+        <label class="field" for="geo-scope-mode"><span>在哪些站点生效</span>
+          <div class="select"><select id="geo-scope-mode">
+            <option value="all">全部站点</option>
+            <option value="allowlist">仅白名单</option>
+            <option value="denylist">白名单以外</option>
+          </select></div>
+        </label>
+        <label class="field" for="geo-scope-list"><span>站点列表（每行一个：example.com / *.example.com / =mail.example.com）</span>
+          <textarea id="geo-scope-list" rows="2" spellcheck="false"></textarea>
+        </label>
+      </div>
+      <div class="card">
+        <h3>每站点位置</h3>
+        <p class="footnote">每行一条：站点（多个用逗号） | 纬度 | 经度 | 时区偏移 | 精度 | 标签。更具体的站点优先。</p>
+        <textarea id="geo-site-locations" rows="3" spellcheck="false" placeholder="twitch.tv | 19.43 | -99.13 | -6 | 20 | Mexico City"></textarea>
       </div>
     </section>
 

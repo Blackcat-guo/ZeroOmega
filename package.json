@@ -15,7 +15,8 @@
     "e2e:shots": "node tools/e2e/shots.js",
     "e2e:popup": "node tools/e2e/popup-scroll.js",
     "e2e:spoof": "node tools/e2e/spoof-flow.js",
-    "e2e:fresh": "node tools/e2e/fresh-install.js"
+    "e2e:fresh": "node tools/e2e/fresh-install.js",
+    "e2e:geosites": "node tools/e2e/geospoof-sites.js"
   },
   "devDependencies": {
     "browserify": "17.0.0",

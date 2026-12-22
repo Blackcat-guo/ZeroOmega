@@ -18,13 +18,16 @@
   - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
 - **子资源继承代理（可开关）**：访问已命中白名单的网站时，其引用的第三方脚本、样式、图片等子资源自动沿用该页面命中的代理；关闭后子资源按自身域名重新匹配规则。每条规则还可单独设 `subresource: false` 退出继承。
 - **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 全局代理。命中白名单的请求不会被其他规则覆盖。
-- **自动切换（SwitchProfile）**：选项页可查看 / 添加 / 删除 SwitchProfile 的条件规则（域名通配符、URL 通配符、域名正则、URL 正则、关键字、Bypass），并可设置默认代理。
+- **自动切换（SwitchProfile）**：选项页可查看 / 添加 / 删除 SwitchProfile 的条件规则（域名通配符、URL 通配符、域名正则、URL 正则、关键字、Bypass、IP/CIDR、域名层数、星期、时间段），并可设置默认代理。
+- **其他设置**：启动时使用的代理、切换代理后刷新当前页、图标角标显示代理名。
 - **加规则不打断全局**：全新安装默认 `system` 时加第一条站点规则，自动把全局切到 `direct`（不是切到规则的目标代理——那会把所有流量都送进同一代理）；只有命中规则的站点走代理，其余直连。
 - **运行时性能**：白名单匹配结果带容量上限（2048）的 LRU 决策缓存，配置变更或开关切换时自动失效，避免每个请求重复遍历规则与正则。已移除 25 秒 keepAlive 定时器（不再定期唤醒 Service Worker）；内容脚本直接读 `chrome.storage.local`，不再每个页面发消息。
 
 ### 位置与信号伪装
 
 - **位置与时区伪装**：设置经纬度、精度、时区偏移后，覆盖 `navigator.geolocation`（含 `watchPosition`）、`navigator.permissions.query`、`Date` 的本地时间 getter/setter、`Date.prototype.getTimezoneOffset`、`Intl.DateTimeFormat` 及其 `resolvedOptions().timeZone`。
+- **作用范围**：全部站点 / 仅白名单 / 白名单以外；站点列表支持 `example.com`、`*.example.com`、`=mail.example.com`。
+- **每站点位置**：一条「站点 | 纬度 | 经度 | 时区偏移 | 精度 | 标签」就为该站点单独设位置（多个站点用逗号）；更具体的规则优先，不匹配的站点仍用主位置。
 - **语言伪装（可选）**：同时改写 `navigator.language` / `navigator.languages`、各 `Intl` 构造器的默认区域与 `resolvedOptions().locale`，以及 `Accept-Language` 请求头（通过 `declarativeNetRequest` 动态规则下发，保证脚本层与网络层一致，不会自相矛盾）。
 - **Worker 内同样伪装**：把时区与语言注入 `Worker` / `SharedWorker` 作用域，避免 worker 里的 `Date` 暴露真实时区。
 - **限制 WebRTC 泄露**：把 `RTCPeerConnection` 的 `iceTransportPolicy` 固定为 `relay`，不暴露 host 候选。
@@ -67,8 +70,9 @@ npm run package:chrome # 生成 ZeroOmega-Chrome-Mobile.zip
 npm run build:chrome
 npm run e2e:chrome   # 16 项检查：PAC 写入、命中走代理、非命中直连、子域名、规则热更新、总开关
 npm run e2e:setup    # 13 项检查：全新安装 → 界面填代理 → 选全局代理 → 加规则 → 真实分流
-npm run e2e:fresh    # 4 项检查：全新安装只加一条规则即可走代理（system 默认自动切到目标代理）
-npm run e2e:spoof    # 14 项检查：侧栏导航、时区/语言/Geolocation/权限/反指纹、Accept-Language、弹窗宽度
+npm run e2e:fresh    # 5 项检查：全新安装只加一条规则即可走代理，未命中站点保持直连
+npm run e2e:spoof    # 15 项检查：侧栏导航、时区/语言/Geolocation/权限/反指纹、Accept-Language、弹窗宽度
+npm run e2e:geosites # 8 项检查：每站点位置、allowlist / denylist 作用范围
 npm run e2e:shots    # 输出 options / popup 多宽度截图到 tools/e2e/shots/
 npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固定
 ```

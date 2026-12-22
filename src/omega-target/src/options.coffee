@@ -1095,12 +1095,30 @@ class Options
     num = (v, d) ->
       n = Number(v)
       if isFinite(n) then n else d
+    sites = []
+    if Array.isArray(cfg.siteLocations)
+      for loc, i in cfg.siteLocations
+        continue unless loc and typeof loc == 'object' and Array.isArray(loc.patterns)
+        site =
+          id: String(loc.id ? ('loc-' + i))
+          patterns: (String(p).trim() for p in loc.patterns when String(p).trim())
+          lat: num(loc.lat, 0)
+          lng: num(loc.lng, 0)
+          accuracy: num(loc.accuracy, 10)
+          tzOffset: num(loc.tzOffset, 0)
+          label: if typeof loc.label == 'string' then loc.label else ''
+        sites.push site if site.patterns.length
+    scopeMode = if cfg.scopeMode in ['allowlist', 'denylist'] then cfg.scopeMode else 'all'
+    scopeList = if Array.isArray(cfg.scopeList) then (String(x).trim() for x in cfg.scopeList when String(x).trim()) else []
     {
       enabled: cfg.enabled is true
       lat: num(cfg.lat, 0)
       lng: num(cfg.lng, 0)
       accuracy: num(cfg.accuracy, 10)
       tzOffset: num(cfg.tzOffset, 0)
+      scopeMode: scopeMode
+      scopeList: scopeList
+      siteLocations: sites
     }
 
   ###*
@@ -1109,21 +1127,53 @@ class Options
   setGeoSpoofConfig: (cfg) ->
     @log.method('Options#setGeoSpoofConfig', this, arguments)
     cfg ?= {}
-    n = (v) -> Number(v)
-    lat = n(cfg.lat)
-    lng = n(cfg.lng)
-    accuracy = n(cfg.accuracy)
-    tzOffset = n(cfg.tzOffset)
+    prev = @getGeoSpoofConfig()
+    num = (v, d) -> if v? then Number(v) else d
+    lat = num(cfg.lat, prev.lat)
+    lng = num(cfg.lng, prev.lng)
+    accuracy = num(cfg.accuracy, prev.accuracy)
+    tzOffset = num(cfg.tzOffset, prev.tzOffset)
     return Promise.reject(new Error('纬度需在 -90 ~ 90 之间')) unless isFinite(lat) and lat >= -90 and lat <= 90
     return Promise.reject(new Error('经度需在 -180 ~ 180 之间')) unless isFinite(lng) and lng >= -180 and lng <= 180
     return Promise.reject(new Error('精度需为非负数')) unless isFinite(accuracy) and accuracy >= 0
     return Promise.reject(new Error('时区偏移需在 -12 ~ 14 之间')) unless isFinite(tzOffset) and tzOffset >= -12 and tzOffset <= 14
+    scopeMode = if cfg.scopeMode? then String(cfg.scopeMode) else prev.scopeMode
+    return Promise.reject(new Error('作用范围只能是 all / allowlist / denylist')) unless scopeMode in ['all', 'allowlist', 'denylist']
+    scopeList = if cfg.scopeList? and Array.isArray(cfg.scopeList)
+      (String(x).trim() for x in cfg.scopeList when String(x).trim())
+    else
+      prev.scopeList
+    rawSites = if cfg.siteLocations? then cfg.siteLocations else prev.siteLocations
+    siteLocations = []
+    if Array.isArray(rawSites)
+      for loc, i in rawSites
+        continue unless loc and typeof loc == 'object' and Array.isArray(loc.patterns)
+        slat = Number(loc.lat)
+        slng = Number(loc.lng)
+        sacc = if loc.accuracy? then Number(loc.accuracy) else 10
+        stz = if loc.tzOffset? then Number(loc.tzOffset) else 0
+        return Promise.reject(new Error('每站点位置纬度需在 -90 ~ 90 之间')) unless isFinite(slat) and slat >= -90 and slat <= 90
+        return Promise.reject(new Error('每站点位置经度需在 -180 ~ 180 之间')) unless isFinite(slng) and slng >= -180 and slng <= 180
+        return Promise.reject(new Error('每站点位置时区偏移需在 -12 ~ 14 之间')) unless isFinite(stz) and stz >= -12 and stz <= 14
+        for p in loc.patterns
+          return Promise.reject(new Error('每站点位置的站点不能为空')) unless String(p).trim()
+        siteLocations.push
+          id: String(loc.id ? ('loc-' + i))
+          patterns: (String(p).trim() for p in loc.patterns when String(p).trim())
+          lat: slat
+          lng: slng
+          accuracy: sacc
+          tzOffset: stz
+          label: if typeof loc.label == 'string' then loc.label else ''
     value =
       enabled: cfg.enabled is true
       lat: lat
       lng: lng
       accuracy: accuracy
       tzOffset: tzOffset
+      scopeMode: scopeMode
+      scopeList: scopeList
+      siteLocations: siteLocations
     @_setOptions({'geoSpoof': value}).then => @getGeoSpoofConfig()
 
   ###*
@@ -1167,6 +1217,35 @@ class Options
       webrtcEnabled: cfg.webrtcEnabled is true
       antiFingerprint: cfg.antiFingerprint != false
     @_setOptions({'signalSpoof': value}).then => @getSignalSpoofConfig()
+
+  ###*
+  # General switch settings shown in the General pane.
+  ###
+  getGeneralSettings: ->
+    {
+      startupProfileName: @_options['-startupProfileName'] ? ''
+      refreshOnProfileChange: @_options['-refreshOnProfileChange'] != false
+      showResultProfileOnActionBadgeText: @_options['-showResultProfileOnActionBadgeText'] is true
+    }
+
+  ###*
+  # Save general switch settings.
+  ###
+  setGeneralSettings: (cfg) ->
+    @log.method('Options#setGeneralSettings', this, arguments)
+    cfg ?= {}
+    value = {}
+    if cfg.startupProfileName?
+      name = String(cfg.startupProfileName)
+      if name != '' and not OmegaPac.Profiles.byName(name, @_options)
+        return Promise.reject new ProfileNotExistError(name)
+      value['-startupProfileName'] = name
+    if cfg.refreshOnProfileChange?
+      value['-refreshOnProfileChange'] = !!cfg.refreshOnProfileChange
+    if cfg.showResultProfileOnActionBadgeText?
+      value['-showResultProfileOnActionBadgeText'] = !!cfg.showResultProfileOnActionBadgeText
+    return Promise.resolve(@getGeneralSettings()) if Object.keys(value).length == 0
+    @_setOptions(value).then => @getGeneralSettings()
 
   ###*
   # Add a site proxy whitelist rule.
@@ -1365,17 +1444,55 @@ class Options
     unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
       return Promise.reject new Error("不是 SwitchProfile：#{profileName}")
     allowed = ['HostWildcardCondition', 'UrlWildcardCondition',
-      'HostRegexCondition', 'UrlRegexCondition', 'KeywordCondition', 'BypassCondition']
+      'HostRegexCondition', 'UrlRegexCondition', 'KeywordCondition', 'BypassCondition',
+      'IpCondition', 'HostLevelsCondition', 'WeekdayCondition', 'TimeCondition']
     unless conditionType in allowed
       return Promise.reject new Error('不支持的条件类型：' + conditionType)
     pattern = String(pattern ? '').trim()
     return Promise.reject new Error('匹配模式不能为空') unless pattern.length > 0
     unless OmegaPac.Profiles.byName(targetName, @_options)
       return Promise.reject new ProfileNotExistError(targetName)
+
+    # 复杂条件按「模式串」解析：IP/CIDR、层数 2~4、星期 1,2,3、时间 9~18。
+    condition = {conditionType: conditionType}
+    switch conditionType
+      when 'IpCondition'
+        parts = pattern.split('/')
+        ippart = (parts[0] ? '').trim()
+        prefix = if parts.length > 1 then Number(parts[1]) else (if ippart.indexOf(':') >= 0 then 128 else 32)
+        unless ippart and (ippart.match(/^\d{1,3}(\.\d{1,3}){3}$/) or ippart.indexOf(':') >= 0) and isFinite(prefix) and prefix >= 0 and prefix <= 128
+          return Promise.reject new Error('IP 条件格式应为 1.2.3.4/24')
+        condition.ip = ippart
+        condition.prefixLength = prefix
+      when 'HostLevelsCondition'
+        parts = pattern.split('~')
+        minValue = parseInt(parts[0], 10)
+        maxValue = parseInt(parts[1], 10)
+        unless isFinite(minValue) and isFinite(maxValue) and minValue >= 0 and maxValue >= minValue
+          return Promise.reject new Error('域名层数格式应为 2~4')
+        condition.minValue = minValue
+        condition.maxValue = maxValue
+      when 'WeekdayCondition'
+        nums = pattern.split(',').map((x) -> parseInt(x, 10))
+        valid = nums.length > 0 and nums.every((x) -> isFinite(x) and x >= 0 and x <= 6)
+        return Promise.reject new Error('星期格式应为 0,1,2（0=周日）') unless valid
+        days = ('0' for i in [0...7])
+        for i in nums when i >= 0 and i <= 6
+          days[i] = '1'
+        condition.days = days.join('')
+      when 'TimeCondition'
+        parts = pattern.split('~')
+        startHour = parseInt(parts[0], 10)
+        endHour = parseInt(parts[1], 10)
+        unless isFinite(startHour) and isFinite(endHour) and startHour >= 0 and startHour < 24 and endHour >= 0 and endHour < 24
+          return Promise.reject new Error('时间格式应为 9~18（0-23 时）')
+        condition.startHour = startHour
+        condition.endHour = endHour
+      else
+        condition.pattern = pattern
+
     profile.rules.push
-      condition:
-        conditionType: conditionType
-        pattern: pattern
+      condition: condition
       profileName: targetName
     OmegaPac.Profiles.updateRevision(profile)
     changes = {}

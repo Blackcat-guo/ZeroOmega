@@ -74,3 +74,73 @@ describe('Options#addSwitchRule / removeSwitchRule', () => {
     expect(err.message).to.contain('SwitchProfile');
   });
 });
+
+describe('Options#addSwitchRule 复杂条件类型', () => {
+  it('IpCondition 解析 CIDR', async () => {
+    const opts = newOptions();
+    await opts.addSwitchRule('auto switch', 'IpCondition', '10.0.0.0/24', 'direct');
+    const c = opts._options['+auto switch'].rules.slice(-1)[0].condition;
+    expect(c.conditionType).to.equal('IpCondition');
+    expect(c.ip).to.equal('10.0.0.0');
+    expect(c.prefixLength).to.equal(24);
+  });
+
+  it('HostLevelsCondition 解析 min~max', async () => {
+    const opts = newOptions();
+    await opts.addSwitchRule('auto switch', 'HostLevelsCondition', '2~4', 'direct');
+    const c = opts._options['+auto switch'].rules.slice(-1)[0].condition;
+    expect(c.minValue).to.equal(2);
+    expect(c.maxValue).to.equal(4);
+  });
+
+  it('WeekdayCondition 的 days 是 7 位串', async () => {
+    const opts = newOptions();
+    await opts.addSwitchRule('auto switch', 'WeekdayCondition', '1,2,3', 'direct');
+    const c = opts._options['+auto switch'].rules.slice(-1)[0].condition;
+    expect(c.days).to.have.length(7);
+    expect(c.days[1]).to.equal('1');
+    expect(c.days[0]).to.equal('0');
+  });
+
+  it('TimeCondition 解析 start~end', async () => {
+    const opts = newOptions();
+    await opts.addSwitchRule('auto switch', 'TimeCondition', '9~18', 'direct');
+    const c = opts._options['+auto switch'].rules.slice(-1)[0].condition;
+    expect(c.startHour).to.equal(9);
+    expect(c.endHour).to.equal(18);
+  });
+
+  it('格式不对的复杂条件被拒绝', async () => {
+    const opts = newOptions();
+    for (const [type, pattern] of [['IpCondition', 'abc'], ['HostLevelsCondition', '4~2'], ['TimeCondition', '99~1']]) {
+      let err = null;
+      try { await opts.addSwitchRule('auto switch', type, pattern, 'direct'); } catch (e) { err = e; }
+      expect(!!err, type + ' ' + pattern).to.equal(true);
+    }
+  });
+});
+
+describe('Options#getGeneralSettings / setGeneralSettings', () => {
+  it('默认值', () => {
+    const gs = newOptions().getGeneralSettings();
+    expect(gs.startupProfileName).to.equal('');
+    expect(gs.refreshOnProfileChange).to.equal(true);
+    expect(gs.showResultProfileOnActionBadgeText).to.equal(false);
+  });
+
+  it('保存并读回', async () => {
+    const opts = newOptions();
+    const gs = await opts.setGeneralSettings({ startupProfileName: 'mine', refreshOnProfileChange: false, showResultProfileOnActionBadgeText: true });
+    expect(gs.startupProfileName).to.equal('mine');
+    expect(gs.refreshOnProfileChange).to.equal(false);
+    expect(gs.showResultProfileOnActionBadgeText).to.equal(true);
+    expect(opts._options['-startupProfileName']).to.equal('mine');
+  });
+
+  it('不存在的启动 profile 被拒绝', async () => {
+    const opts = newOptions();
+    let err = null;
+    try { await opts.setGeneralSettings({ startupProfileName: 'nope' }); } catch (e) { err = e; }
+    expect(!!err).to.equal(true);
+  });
+});

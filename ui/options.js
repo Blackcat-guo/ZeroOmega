@@ -675,7 +675,71 @@
     }
   }
 
+  // ---- 其他设置（原版选项开关）----
+  async function loadGeneralSettings() {
+    try {
+      var gs = await send('getGeneralSettings');
+      state.generalSettings = gs || {};
+      var select = $('startup-profile');
+      select.textContent = '';
+      var none = doc.createElement('option');
+      none.value = '';
+      none.textContent = '不设置（保持当前）';
+      select.appendChild(none);
+      state.profiles.forEach(function (profile) {
+        var option = doc.createElement('option');
+        option.value = profile.name;
+        option.textContent = profile.name;
+        select.appendChild(option);
+      });
+      select.value = gs.startupProfileName || '';
+      $('refresh-on-change').checked = gs.refreshOnProfileChange !== false;
+      $('badge-text').checked = gs.showResultProfileOnActionBadgeText === true;
+    } catch (error) {
+      setStatus('general-settings-msg', error.message || '读取设置失败', 'err');
+    }
+  }
+
+  async function saveGeneralSettings(patch) {
+    try {
+      state.generalSettings = await send('setGeneralSettings', patch);
+      setStatus('general-settings-msg', '已保存', 'ok');
+    } catch (error) {
+      setStatus('general-settings-msg', error.message || '保存失败', 'err');
+      loadGeneralSettings();
+    }
+  }
+
   // ---- 位置与时区 ----
+  function formatSiteLocations(list) {
+    return (list || []).map(function (loc) {
+      return [(loc.patterns || []).join(','), loc.lat, loc.lng, loc.tzOffset, loc.accuracy, loc.label || ''].join(' | ');
+    }).join('\n');
+  }
+
+  function parseSiteLocations(text) {
+    var out = [];
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var parts = line.split('|').map(function (s) { return s.trim(); });
+      if (parts.length < 4) {
+        throw new Error('第 ' + (i + 1) + ' 行格式不对：站点 | 纬度 | 经度 | 时区偏移 | 精度 | 标签');
+      }
+      out.push({
+        id: 'loc-' + i,
+        patterns: parts[0].split(',').map(function (s) { return s.trim(); }).filter(Boolean),
+        lat: Number(parts[1]),
+        lng: Number(parts[2]),
+        tzOffset: Number(parts[3]),
+        accuracy: parts[4] === undefined || parts[4] === '' ? 10 : Number(parts[4]),
+        label: parts[5] || ''
+      });
+    }
+    return out;
+  }
+
   function fillGeoSpoof(cfg) {
     cfg = cfg || {};
     $('geo-enabled').checked = cfg.enabled === true;
@@ -683,6 +747,9 @@
     $('geo-lng').value = cfg.lng != null ? cfg.lng : 0;
     $('geo-accuracy').value = cfg.accuracy != null ? cfg.accuracy : 10;
     $('geo-timezone').value = cfg.tzOffset != null ? cfg.tzOffset : 0;
+    $('geo-scope-mode').value = cfg.scopeMode || 'all';
+    $('geo-scope-list').value = (cfg.scopeList || []).join('\n');
+    $('geo-site-locations').value = formatSiteLocations(cfg.siteLocations || []);
   }
 
   async function loadGeoSpoof() {
@@ -700,8 +767,16 @@
       lat: Number($('geo-lat').value),
       lng: Number($('geo-lng').value),
       accuracy: Number($('geo-accuracy').value),
-      tzOffset: Number($('geo-timezone').value)
+      tzOffset: Number($('geo-timezone').value),
+      scopeMode: $('geo-scope-mode').value,
+      scopeList: $('geo-scope-list').value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean)
     };
+    try {
+      payload.siteLocations = parseSiteLocations($('geo-site-locations').value);
+    } catch (error) {
+      setStatus('geo-msg', error.message || '每站点位置格式不对', 'err');
+      return;
+    }
     try {
       state.geoSpoof = await send('setGeoSpoofConfig', payload);
       fillGeoSpoof(state.geoSpoof);
@@ -930,6 +1005,7 @@
       await loadGeoSpoof();
       await loadSignals();
       await loadSwitchProfiles();
+      await loadGeneralSettings();
       await loadAbout();
     } catch (error) {
       setStatus('global-msg', error.message || '读取配置失败，请重新打开本页。', 'err');
@@ -991,6 +1067,16 @@
     $('geo-clear').addEventListener('click', clearGeoSpoof);
     $('geo-enabled').addEventListener('change', saveGeoSpoof);
     $('signals-save').addEventListener('click', saveSignals);
+
+    $('startup-profile').addEventListener('change', function () {
+      saveGeneralSettings({ startupProfileName: $('startup-profile').value });
+    });
+    $('refresh-on-change').addEventListener('change', function () {
+      saveGeneralSettings({ refreshOnProfileChange: $('refresh-on-change').checked });
+    });
+    $('badge-text').addEventListener('change', function () {
+      saveGeneralSettings({ showResultProfileOnActionBadgeText: $('badge-text').checked });
+    });
 
     $('export-all').addEventListener('click', exportAll);
     $('copy-all').addEventListener('click', copyAll);
