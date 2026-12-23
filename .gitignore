@@ -5,3 +5,4 @@ release/
 tools/e2e/shots/
 *.log
 .DS_Store
+.agent-teams/
