@@ -58,7 +58,9 @@
       preserveGeolocationPrompt: preserve === true,
       /* 每站点位置的显示名（P1-GEO-11 label 透传）；无站点命中时为空串。 */
       label: typeof raw.label === 'string' ? raw.label : '',
-      siteLocationId: typeof raw.siteLocationId === 'string' ? raw.siteLocationId : ''
+      siteLocationId: typeof raw.siteLocationId === 'string' ? raw.siteLocationId : '',
+      /* P2-GEO-01：引擎级时区模式（debuggerModeEnabled）下，页面自行比对引擎时区与载荷时区。 */
+      engineTimezone: raw.engineTimezone === true
     };
   }
 
@@ -532,7 +534,8 @@
       workerEnabled: signals.workerEnabled !== false,
       webrtcEnabled: signals.webrtcEnabled === true,
       antiFingerprint: signals.antiFingerprint !== false,
-      preserveGeolocationPrompt: preserve === true
+      preserveGeolocationPrompt: preserve === true,
+      engineTimezone: geo.debuggerModeEnabled === true
     });
 
     /* ① 总开关：位置伪装或语言伪装任一开启才注入（沿用旧语义）。 */

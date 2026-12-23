@@ -225,12 +225,25 @@ describe('P1-GEO-10 manifest-chrome.json — iframe 注入配置', function () {
     expect(cs[0].match_about_blank).to.equal(true);
   });
 
-  it('P1 不新增权限：仍为既有 9 项，不含 debugger/webNavigation/idle', function () {
+  it('P2 权限口径：保留 P1 既有权限并允许声明过的 debugger；webNavigation 仅在可选权限；仍拒绝不相关权限', function () {
+    // P2 起 debugger 变为必需权限（Chrome 禁止 debugger 作为 optional_permissions），
+    // webNavigation 为可选权限；保留原检查意图：不得出现未声明的扩张权限。
     expect(manifest.permissions).to.have.members([
       'proxy', 'tabs', 'alarms', 'storage', 'unlimitedStorage', 'webRequest',
-      'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest',
+      'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest', 'debugger',
     ]);
-    for (const p of ['debugger', 'webNavigation', 'idle']) expect(manifest.permissions).to.not.include(p);
+    expect(manifest.optional_permissions).to.deep.equal(['webNavigation']);
+    // P1 既有权限必须全部保留。
+    for (const p of ['proxy', 'tabs', 'alarms', 'storage', 'unlimitedStorage', 'webRequest', 'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest']) {
+      expect(manifest.permissions).to.include(p);
+    }
+    // webNavigation 不得升格为必需权限；idle 尚未进入声明（P2 其余包按需追加）。
+    expect(manifest.permissions).to.not.include('webNavigation');
+    expect(manifest.permissions).to.not.include('idle');
+    // 仍拒绝不相关/高危权限。
+    for (const p of ['webRequestBlocking', 'cookies', 'history', 'bookmarks', 'downloads', 'management', 'nativeMessaging', 'clipboardRead', 'clipboardWrite']) {
+      expect(manifest.permissions).to.not.include(p);
+    }
     expect(manifest.host_permissions).to.deep.equal(['<all_urls>']);
     expect(manifest.manifest_version).to.equal(3);
   });

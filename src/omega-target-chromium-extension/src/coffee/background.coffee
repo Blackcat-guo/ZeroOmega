@@ -250,6 +250,16 @@ zeroBackground = (zeroStorage, opts) ->
   indicator = new OmegaTargetCurrent.ActionIndicator(chrome.action)
   options._indicator = indicator
 
+  # P2-GEO-01：引擎级时区控制器。构造时即注册 webNavigation/tabs/debugger 监听，
+  # 这样 Service Worker 被早导航事件唤醒时也能尽早 attach；实际启用由配置决定（默认关）。
+  geoDebugger = null
+  try
+    if globalThis.zeroGeoSpoofDebugger?.create?
+      geoDebugger = globalThis.zeroGeoSpoofDebugger.create(chrome, options, Log)
+      options._geoDebugger = geoDebugger
+  catch e
+    Log.error('geo_debugger init ==>', e)
+
   options._actionForUrl = actionForUrl
 
   options.initWithOptions(null, startupCheck)
@@ -528,14 +538,57 @@ zeroBackground = (zeroStorage, opts) ->
       catch e
         cfg = null
       indicator.setGeoConfig(cfg)
+      try
+        geoDebugger?.applyConfig(cfg)
+      catch e
+        Log.error('geo_debugger apply ==>', e)
     applyGeoConfig()
     options.watch (changes) ->
       return unless changes
       return unless Object::hasOwnProperty.call(changes, 'geoSpoof')
       applyGeoConfig()
 
+  # P2-GEO-02：site groups 下载 / 缓存 / 每周刷新 / 后台求值。
+  # 不在启动时下载；只有 geosite: 规则真正被求值（首次使用）或手动更新时才联网。
+  siteGroups = null
+  try
+    if OmegaTargetCurrent.SiteGroups?.createChromeManager?
+      siteGroups = OmegaTargetCurrent.SiteGroups.createChromeManager(chrome, {
+        getGeoConfig: -> if options?.getGeoSpoofConfig? then options.getGeoSpoofConfig() else null
+      })
+      if chrome.alarms?.create? and chrome.alarms?.get?
+        chrome.alarms.get OmegaTargetCurrent.SiteGroups.SITE_GROUPS_ALARM, (existing) ->
+          lastError = chrome.runtime.lastError
+          return if existing
+          try
+            chrome.alarms.create OmegaTargetCurrent.SiteGroups.SITE_GROUPS_ALARM, {
+              periodInMinutes: OmegaTargetCurrent.SiteGroups.SITE_GROUPS_REFRESH_PERIOD_MINUTES
+            }
+          catch e
+            Log.error('site-groups alarm create ==>', e)
+      chrome.alarms?.onAlarm?.addListener (alarm) ->
+        return unless alarm and alarm.name is OmegaTargetCurrent.SiteGroups.SITE_GROUPS_ALARM
+        # 仅在用过站点组（已有缓存数据或求过 geosite:）时刷新，未使用不发起网络请求。
+        return unless siteGroups?.isInUse?()
+        try
+          siteGroups.refresh({force: false, reason: 'alarm'}).catch (err) ->
+            Log.error('site-groups alarm refresh ==>', err)
+        catch e
+          Log.error('site-groups alarm refresh ==>', e)
+  catch e
+    siteGroups = null
+    Log.error('siteGroups init ==>', e)
+
   chrome.runtime.onMessage.addListener (request, sender, respond) ->
     return unless request and request.method
+    # P2-GEO-02：站点组后台求值 / 状态 / 立即更新；页面只收到是否在范围等最小结果。
+    if siteGroups? and OmegaTargetCurrent.SiteGroups.MESSAGE_METHODS.indexOf(request.method) >= 0
+      siteGroups.handleMessage(request).then((result) ->
+        respond(result) if result?
+      ).catch (error) ->
+        Log.error(request.method + ' ==>', error)
+        respond(error: encodeError(error))
+      return true
     # P1-GEO-10 / P1-X01：跨源 iframe 的内容脚本经后台取顶层 URL 做作用域判定。
     # sender.tab.url 始终是顶层文档 URL（内容脚本 all_frames 注入到子帧）。
     if request.method == 'geoSpoofTopUrl'

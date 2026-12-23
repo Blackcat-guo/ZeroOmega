@@ -386,6 +386,12 @@ class ChromeOptions extends OmegaTarget.Options
       return @_indicator.getGeoStatus(tabId)
     {enabled: false, status: null, label: '', siteLocationId: '', color: null, line: null}
 
+  # P2-GEO-01：供 E2E/诊断查询引擎级时区控制器的真实状态（不依赖会被 CDP 会话污染的 getTargets）。
+  getGeoDebuggerStatus: ->
+    if @_geoDebugger?.getStatus?
+      return @_geoDebugger.getStatus()
+    {enabled: false, attachedTabIds: []}
+
   getPageInfo: ({tabId, url}) ->
     errorCount = @_requestMonitor?.tabInfo[tabId]?.errorCount
     geoStatus = @getGeoStatus(tabId)

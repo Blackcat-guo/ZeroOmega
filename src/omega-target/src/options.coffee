@@ -66,6 +66,8 @@ MAX_FAVORITES = 50
 GEO_MAX_PATTERN_LENGTH = 2048
 GEO_MAX_HOST_LENGTH = 253
 GEO_MAX_LABEL_LENGTH = 63
+# P2-GEO-03：外链列表（list:https://…）允许的扩展名。
+GEO_LIST_LINK_EXTENSIONS = ['.txt', '.list', '.conf', '.yaml', '.yml']
 # 通用设置导出/导入的 '-' 前缀选项键（与 default_options.coffee 对齐）。
 GENERAL_OPTION_KEYS = ['-enableQuickSwitch', '-refreshOnProfileChange',
   '-startupProfileName', '-quickSwitchProfiles', '-revertProxyChanges',
@@ -187,6 +189,101 @@ normalizeGeoPattern = (raw, allowPath, allowBareStar) ->
     unless /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
       return geoPatternFail('域名格式不正确：' + host)
   {ok: true, pattern: prefix + wildcard + ascii + port + path}
+
+###*
+# P2-GEO-03：校验并规范化一条外链列表地址（`list:https://…` 或裸 `https://…`）。
+# 仅允许 https、不得内嵌凭据、总长度 ≤ GEO_MAX_PATTERN_LENGTH，且路径以
+# .txt / .list / .conf / .yaml / .yml 结尾。返回统一的 `list:https://…` 形式。
+# @param {String} raw 原始地址。
+# @returns {{ok: true, link: String}|{ok: false, code: String, message: String}}
+###
+normalizeGeoListLink = (raw) ->
+  return geoPatternFail('列表链接应为字符串') if typeof raw != 'string'
+  text = raw.trim()
+  return geoPatternFail('列表链接不能为空') unless text
+  if text.length > GEO_MAX_PATTERN_LENGTH
+    return geoPatternFail("列表链接过长（最多 #{GEO_MAX_PATTERN_LENGTH} 个字符）")
+  if /[\s\u0000-\u001f\u007f]/.test(text)
+    return geoPatternFail('列表链接不能包含空白或控制字符')
+  body = text
+  hadPrefix = false
+  if /^list:/i.test(body)
+    hadPrefix = true
+    body = body.slice(5).trim()
+  return geoPatternFail('列表链接不能为空') unless body
+  if body.length > GEO_MAX_PATTERN_LENGTH
+    return geoPatternFail("列表链接过长（最多 #{GEO_MAX_PATTERN_LENGTH} 个字符）")
+  unless /^https:\/\//i.test(body)
+    if /^[a-z][a-z0-9+.-]*:/i.test(body)
+      return geoPatternFail('列表链接仅支持 https')
+    return geoPatternFail(if hadPrefix then 'list: 后应为 https:// 链接' else '列表链接仅支持 https:// 地址')
+  if body.indexOf('\\') >= 0
+    return geoPatternFail('列表链接格式无效')
+  authority = body.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0]
+  if authority.indexOf('@') >= 0
+    return geoPatternFail('列表链接不能包含用户名或密码')
+  parsed = null
+  try
+    parsed = new URL(body)
+  catch e
+    return geoPatternFail('列表链接格式无效')
+  return geoPatternFail('列表链接仅支持 https') unless parsed.protocol == 'https:'
+  if parsed.username or parsed.password or authority.indexOf('@') >= 0
+    return geoPatternFail('列表链接不能包含用户名或密码')
+  return geoPatternFail('列表链接缺少主机名') unless parsed.hostname
+  if parsed.href.length > GEO_MAX_PATTERN_LENGTH
+    return geoPatternFail("列表链接过长（最多 #{GEO_MAX_PATTERN_LENGTH} 个字符）")
+  pathname = (parsed.pathname or '').toLowerCase()
+  base = pathname.slice(pathname.lastIndexOf('/') + 1)
+  ext = ''
+  for candidate in GEO_LIST_LINK_EXTENSIONS
+    if pathname.length > candidate.length and pathname.slice(-candidate.length) == candidate and base.length > candidate.length
+      ext = candidate
+      break
+  unless ext
+    return geoPatternFail('列表链接须指向 ' + GEO_LIST_LINK_EXTENSIONS.join(' / ') + ' 文件')
+  {ok: true, link: 'list:' + parsed.href}
+
+###*
+# 判断一条 scopeList 原文是否应作为外链列表地址处理：显式 `list:` 前缀，
+# 或裸 http(s) URL 且路径以列表扩展名结尾（交由 normalizeGeoListLink 统一校验）。
+###
+looksLikeGeoListLink = (text) ->
+  return true if /^list:/i.test(text)
+  return false unless /^https?:\/\//i.test(text)
+  pathPart = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[?#]/, 1)[0]
+  /\.(?:txt|list|conf|ya?ml)$/i.test(pathPart)
+
+###*
+# P2-GEO-02：校验并规范化一条站点组 token `geosite:<name>[@<attr>]…`。
+# name ≤64、attr ≤32、属性 ≤32 个，字符集仅 [a-z0-9!-]；属性去重升序，空标签拒绝。
+# @returns {{ok: true, token: String}|{ok: false, code: String, message: String}}
+###
+normalizeGeositeToken = (raw) ->
+  return geoPatternFail('站点组 token 应为字符串') if typeof raw != 'string'
+  text = raw.trim()
+  return geoPatternFail('站点组 token 不能为空') unless text
+  return geoPatternFail('站点组 token 须以 geosite: 开头') unless /^geosite:/.test(text)
+  parts = text.slice(8).split('@')
+  name = parts[0]
+  return geoPatternFail('站点组名称不能为空') unless name
+  return geoPatternFail('站点组名称过长（最多 64 个字符）') if name.length > 64
+  return geoPatternFail('站点组名称只能包含小写字母、数字、! 与 -') unless /^[a-z0-9!-]+$/.test(name)
+  seen = {}
+  attrs = []
+  for i in [1...parts.length]
+    attr = parts[i]
+    return geoPatternFail('站点组属性标签不能为空') unless attr
+    return geoPatternFail('站点组属性标签过长（最多 32 个字符）') if attr.length > 32
+    return geoPatternFail('站点组属性标签只能包含小写字母、数字、! 与 -') unless /^[a-z0-9!-]+$/.test(attr)
+    unless seen[attr]
+      seen[attr] = true
+      attrs.push attr
+  return geoPatternFail('站点组属性标签过多（最多 32 个）') if attrs.length > 32
+  attrs.sort()
+  suffix = ''
+  suffix += '@' + attr for attr in attrs
+  {ok: true, token: 'geosite:' + name + suffix}
 
 ###*
 # 生成下一个收藏 id（Date.now() 的数字串；同毫秒内递增避免碰撞）。
@@ -1430,6 +1527,19 @@ class Options
     if hasStored
       result.revision = num(cfg.revision, 0)
       result.favorites = normalizeFavorites(cfg.favorites)
+      # P2-GEO-01：引擎级时区开关与帮助条关闭状态；仅已写入时返回，保持旧结构兼容。
+      if cfg.debuggerModeEnabled?
+        result.debuggerModeEnabled = cfg.debuggerModeEnabled is true
+      if cfg.debuggerBannerHelpDismissed?
+        result.debuggerBannerHelpDismissed = cfg.debuggerBannerHelpDismissed is true
+      # P2-GEO-03：外链列表地址列表；仅已写入时返回，保持旧结构兼容。
+      if cfg.listLinks?
+        links = []
+        if Array.isArray(cfg.listLinks)
+          for raw in cfg.listLinks
+            res = normalizeGeoListLink(raw)
+            links.push res.link if res.ok
+        result.listLinks = links
     result
 
   ###*
@@ -1461,14 +1571,34 @@ class Options
         return Promise.reject(makeCodedError('INVALID_PATTERN', '作用范围名单应为数组'))
       scopeList = []
       for raw in cfg.scopeList
-        res = normalizeGeoPattern(raw, true, true)
-        return Promise.reject(makeCodedError(res.code, res.message)) unless res.ok
-        scopeList.push res.pattern
+        text = if typeof raw == 'string' then raw.trim() else ''
+        if /^geosite:/.test(text)
+          checked = normalizeGeositeToken(text)
+          return Promise.reject(makeCodedError(checked.code, checked.message)) unless checked.ok
+          scopeList.push checked.token
+        else if looksLikeGeoListLink(text)
+          listed = normalizeGeoListLink(raw)
+          return Promise.reject(makeCodedError(listed.code, listed.message)) unless listed.ok
+          scopeList.push listed.link
+        else
+          res = normalizeGeoPattern(raw, true, true)
+          return Promise.reject(makeCodedError(res.code, res.message)) unless res.ok
+          scopeList.push res.pattern
     favorites = prev.favorites ? []
     if cfg.favorites?
       checked = normalizeFavoritesStrict(cfg.favorites)
       return Promise.reject(checked.error) if checked.error
       favorites = checked.favorites
+    # P2-GEO-03：外链列表地址；未传时保留旧值，旧数据不凭空新增字段。
+    listLinks = prev.listLinks ? []
+    if cfg.listLinks?
+      unless Array.isArray(cfg.listLinks)
+        return Promise.reject(makeCodedError('INVALID_PATTERN', '列表链接应为数组'))
+      listLinks = []
+      for raw in cfg.listLinks
+        res = normalizeGeoListLink(raw)
+        return Promise.reject(makeCodedError(res.code, res.message)) unless res.ok
+        listLinks.push res.link
     rawSites = if cfg.siteLocations? then cfg.siteLocations else prev.siteLocations
     unless Array.isArray(rawSites)
       return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置列表应为数组'))
@@ -1521,6 +1651,13 @@ class Options
       siteLocations: siteLocations
       favorites: favorites
       revision: Math.max(Date.now(), prevRevision + 1, incomingRevision + 1)
+    # P2-GEO-01：引擎级时区与帮助条偏好。未传时保留旧值，且不为旧数据凭空加字段。
+    if cfg.debuggerModeEnabled? or prev.debuggerModeEnabled?
+      value.debuggerModeEnabled = if cfg.debuggerModeEnabled? then cfg.debuggerModeEnabled is true else prev.debuggerModeEnabled is true
+    if cfg.debuggerBannerHelpDismissed? or prev.debuggerBannerHelpDismissed?
+      value.debuggerBannerHelpDismissed = if cfg.debuggerBannerHelpDismissed? then cfg.debuggerBannerHelpDismissed is true else prev.debuggerBannerHelpDismissed is true
+    if cfg.listLinks? or prev.listLinks?
+      value.listLinks = listLinks
     @_setOptions({'geoSpoof': value}).then => @getGeoSpoofConfig()
 
   ###*
@@ -2550,6 +2687,85 @@ class Options
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(name)] = updated
     @_setOptions(changes).then -> updated
+
+  ###*
+  # Update an existing PacProfile's PAC URL and/or inline PAC script.
+  # Both fields are optional: an omitted field (or undefined) keeps its current
+  # value. The profile is rejected when the resulting URL and script are both
+  # empty, when the URL uses file:// (not loadable by the extension) or any
+  # scheme other than http/https, or when the target is not a PacProfile.
+  #
+  # Saving never drops an existing script: a remote URL that is offline or
+  # returns an error keeps the last known-good pacScript untouched. Fetching is
+  # done separately by updateProfile(name, true), which on failure returns the
+  # error without modifying the profile.
+  #
+  # sha256 is kept equal to the hash of the stored pacScript so the PAC cache
+  # key (which uses sha256 for remote profiles, revision otherwise) changes
+  # whenever the script content changes; the revision is advanced and the
+  # analysis cache is dropped so the next apply regenerates the PAC.
+  #
+  # @param {String} name The PacProfile name.
+  # @param {{pacUrl: ?String, pacScript: ?String}} cfg Fields to update.
+  # @returns {Promise<{}>} The updated profile.
+  ###
+  updateProfilePac: (name, cfg) ->
+    @log.method('Options#updateProfilePac', this, arguments)
+    profile = OmegaPac.Profiles.byName(name, @_options)
+    return Promise.reject new ProfileNotExistError(name) unless profile
+    unless profile.profileType == 'PacProfile'
+      return Promise.reject(
+        new Error('只能编辑 PAC 代理（PacProfile），当前类型为 ' + profile.profileType))
+    if not cfg? or typeof cfg != 'object' or Array.isArray(cfg)
+      return Promise.reject new Error('PAC 配置应为 {pacUrl, pacScript} 对象')
+    hasOwn = (obj, key) -> Object::hasOwnProperty.call(obj, key)
+
+    updated = JSON.parse(JSON.stringify(profile))
+    if hasOwn(cfg, 'pacUrl') and cfg.pacUrl isnt undefined
+      rawUrl = cfg.pacUrl
+      if rawUrl? and typeof rawUrl != 'string'
+        return Promise.reject new Error('PAC 地址应为字符串')
+      url = if typeof rawUrl == 'string' then rawUrl.trim() else ''
+      if /^file:/i.test(url)
+        return Promise.reject new Error('不支持 file:// 的 PAC 地址：' + url)
+      if url.length
+        parsed = null
+        try
+          parsed = new URL(url)
+        catch e
+          return Promise.reject new Error('PAC 地址格式无效：' + url)
+        unless parsed.protocol in ['http:', 'https:']
+          return Promise.reject(
+            new Error('PAC 地址仅支持 http:// 或 https://：' + url))
+        unless parsed.hostname
+          return Promise.reject new Error('PAC 地址缺少主机名：' + url)
+      updated.pacUrl = url
+    if hasOwn(cfg, 'pacScript') and cfg.pacScript isnt undefined
+      rawScript = cfg.pacScript
+      if rawScript? and typeof rawScript != 'string'
+        return Promise.reject new Error('PAC 脚本应为字符串')
+      updated.pacScript = if typeof rawScript == 'string' then rawScript else ''
+
+    nextUrl = if typeof updated.pacUrl == 'string' then updated.pacUrl.trim() else ''
+    nextScript = if typeof updated.pacScript == 'string' then updated.pacScript else ''
+    if not nextUrl.length and not nextScript.trim().length
+      return Promise.reject new Error('PAC 地址与 PAC 脚本不能同时为空')
+    updated.pacUrl = nextUrl
+    updated.pacScript = nextScript
+
+    generateSHA256(nextScript).then((hash) =>
+      prevRevision = profile.revision
+      updated.sha256 = hash
+      OmegaPac.Profiles.updateRevision(updated)
+      # 同一毫秒内连续保存时 revision 可能不变；强制推进以保证缓存键变化。
+      if updated.revision == prevRevision
+        updated.revision = OmegaPac.Revision.fromTime(Date.now() + 1)
+      OmegaPac.Profiles.dropCache(profile)
+      OmegaPac.Profiles.dropCache(updated)
+      changes = {}
+      changes[OmegaPac.Profiles.nameAsKey(name)] = updated
+      @_setOptions(changes).then -> updated
+    )
 
   ###*
   # Set the color swatch of any custom profile.

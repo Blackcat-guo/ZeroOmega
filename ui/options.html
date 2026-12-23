@@ -300,6 +300,10 @@
   button.ghost { border-color: transparent; background: none; color: var(--blue); padding: 4px 6px; }
 
   .msg { margin: 0; font-size: 12px; color: var(--fg-secondary); }
+  .geo-debugger-help { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 149, 0, .12); color: var(--fg-secondary); font-size: 12.5px; line-height: 1.55; }
+  .geo-debugger-help[hidden] { display: none; }
+  .geo-debugger-help a { color: var(--blue); white-space: nowrap; }
+  .geo-debugger-help button { margin-left: auto; flex: none; border: 0; background: transparent; color: var(--blue); cursor: pointer; font-size: 12px; padding: 0; }
   .msg:empty { display: none; }
   .msg.ok { color: var(--green); }
   .msg.err { color: var(--red); }
@@ -432,6 +436,18 @@
 
   /* P1-GEO-13：收藏地点 chip 行 + 星标 */
   .fav-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  /* P2-GEO-04：城市搜索结果（每个结果是真 <button>，键盘可达） */
+  .geo-search-form { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+  .geo-search-form .field { flex: 1 1 240px; margin: 0; }
+  .geo-results { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .geo-result-item { margin: 0; padding: 0; }
+  .geo-result { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-soft, transparent); color: var(--fg); font: inherit; cursor: pointer; }
+  .geo-result:hover { border-color: var(--accent, #3478f6); }
+  .geo-result:focus-visible { outline: 2px solid var(--accent, #3478f6); outline-offset: 2px; }
+  .geo-result-name { font-weight: 600; }
+  .geo-result-coords { font-size: 12px; color: var(--muted, #888); font-variant-numeric: tabular-nums; }
+  .about-outbound code { overflow-wrap: anywhere; }
+  .about-outbound li { margin-bottom: 4px; }
   .fav-chip {
     display: inline-flex;
     align-items: center;
@@ -733,6 +749,14 @@
             <label class="field" for="profile-pac-url"><span>PAC 脚本地址（http/https URL）</span>
               <input id="profile-pac-url" type="text" autocomplete="off" spellcheck="false" placeholder="https://example.com/proxy.pac">
             </label>
+            <label class="field" for="profile-pac-script" style="margin-top: 14px;"><span>PAC 脚本内容（本地脚本）</span>
+              <textarea id="profile-pac-script" rows="8" spellcheck="false" placeholder="function FindProxyForURL(url, host) {&#10;  return 'DIRECT';&#10;}"></textarea>
+            </label>
+            <p class="field-note" id="profile-pac-note">可只填远程地址，也可只粘贴本地脚本，或两者都填（保存时保留本地脚本，点「立即更新」会从地址重新下载并覆盖脚本）。<code>file://</code> 地址不可用，请改用 http/https 地址或直接把脚本粘贴到上方文本框。</p>
+            <div class="actions" style="margin-top: 10px;">
+              <button id="profile-pac-update" type="button" class="small" disabled title="保存 PAC 情景模式后可用">立即更新</button>
+              <span id="profile-pac-msg" class="msg" role="status" aria-live="polite"></span>
+            </div>
           </div>
 
           <div id="profile-target-fields" class="form-section" hidden>
@@ -976,6 +1000,19 @@
           </label>
         </div>
       </div>
+      <div class="card" id="geo-search-card">
+        <h3>城市搜索</h3>
+        <p class="field-note">输入城市名（至少 3 个字符）查询 OpenStreetMap Nominatim；点击结果会把名称与 5 位小数坐标显示在下方列表，并填入「坐标」卡片的纬度 / 经度输入框（仍可手工微调）。搜索只在你点击「搜索」或选择结果时向 <code>nominatim.openstreetmap.org</code> 发送查询文本 / 坐标，详见「关于 → 外发请求」。</p>
+        <form class="geo-search-form" id="geo-search-form" role="search" aria-label="城市搜索">
+          <label class="field" for="geo-search"><span>城市名（中文 / 英文均可）</span>
+            <input id="geo-search" type="search" autocomplete="off" spellcheck="false" placeholder="例如：Tokyo、上海、New York" aria-describedby="geo-search-status">
+          </label>
+          <button id="geo-search-submit" type="submit" class="primary">搜索</button>
+          <button id="geo-search-clear" type="button">清空结果</button>
+        </form>
+        <p id="geo-search-status" class="msg status-row" role="status" aria-live="polite"></p>
+        <ul id="geo-search-results" class="geo-results" role="list" aria-label="城市搜索结果"></ul>
+      </div>
       <div class="card">
         <h3>坐标</h3>
         <div class="grid">
@@ -1076,6 +1113,25 @@
           <button id="signals-save" class="primary" type="button">保存</button>
         </div>
       </div>
+      <!-- P2-GEO-01：引擎级时区（Chrome debugger / CDP），默认关闭；仅 Chromium 生效 -->
+      <div class="card" id="geo-debugger-card">
+        <h3>引擎级时区（实验）</h3>
+        <div class="switch-rows">
+          <div class="switch-row">
+            <label class="switch">
+              <input type="checkbox" id="geo-debugger-enabled">
+              <span class="track" aria-hidden="true"></span>
+              <span class="switch-text">引擎级时区<span class="switch-sub">通过 Chrome debugger 在引擎层设置每个标签页的时区；仅 Chromium 生效，开启期间浏览器会显示「已开始调试此浏览器」提示。</span></span>
+            </label>
+          </div>
+        </div>
+        <div class="geo-debugger-help" id="geo-debugger-help" role="note" hidden>
+          <span id="geo-debugger-help-text">引擎级时区需要 Chrome 的调试器权限。开启后，浏览器顶部会持续显示「已开始调试此浏览器」提示条；这是浏览器行为，关闭此开关后提示即消失。该功能仅覆盖时区，地理位置、语言与 WebRTC 仍由注入层伪装。</span>
+          <a id="geo-debugger-help-link" href="https://geospoof.com/engine-level-spoofing" target="_blank" rel="noopener noreferrer">了解详情</a>
+          <button id="geo-debugger-help-dismiss" type="button" aria-label="关闭引擎级时区帮助提示">不再提示</button>
+        </div>
+        <p id="geo-debugger-msg" class="msg status-row" role="status" aria-live="polite">引擎级时区未启用（HTTP 时间头与 DNS 层不在范围）</p>
+      </div>
     </section>
 
     <!-- 备份 -->
@@ -1153,6 +1209,37 @@
           <li>本扩展为独立二创合并版，与上述项目官方无隶属或背书关系；规则与设置只保存在浏览器本地。</li>
         </ul>
       </div>
+      <div class="card about-card" id="about-links">
+        <h3>验证伪装与帮助</h3>
+        <p class="field-note" style="margin-top: 0;">以下链接只在你点击时才打开新标签页，不会自动请求；不指向任何第三方产品站点。</p>
+        <ul class="about-list">
+          <li>验证伪装：<a id="geo-verify-link" href="https://github.com/Blackcat-guo/ZeroOmega#readme" target="_blank" rel="noopener noreferrer">打开本仓库使用说明与自检步骤</a>（在已启用伪装的页面打开控制台，可用 <code>new Date().getTimezoneOffset()</code>、<code>Intl.DateTimeFormat().resolvedOptions().timeZone</code> 与 <code>navigator.language</code> 对照设置值；或在启用 WebRTC 限制后访问浏览器 WebRTC 检测页）。</li>
+          <li>帮助与问题反馈：<a id="geo-help-link" href="https://github.com/Blackcat-guo/ZeroOmega/issues" target="_blank" rel="noopener noreferrer">github.com/Blackcat-guo/ZeroOmega/issues</a>。</li>
+        </ul>
+      </div>
+      <div class="card about-card about-outbound" id="about-outbound">
+        <h3>外发请求清单</h3>
+        <p class="field-note" style="margin-top: 0;">本扩展没有遥测、统计或广告。除代理请求与站点规则外，只有下列位置服务可能被外发；每项都标明当前版本是否启用，未启用的项不会产生任何请求。</p>
+        <ul class="about-list" id="about-outbound-list">
+          <li><strong>Nominatim 城市搜索（正向 / 反向）</strong>：<code>nominatim.openstreetmap.org</code> — <strong>已启用</strong>。仅在你点击「搜索」或选择结果时发送输入的查询文本或坐标，用于返回城市名与经纬度；不携带浏览记录或账号信息。</li>
+          <li><strong>geo-tz 时区边界 CDN</strong>：<code>cdn.geospoof.com/geo-tz/</code> — <strong>未启用</strong>（当前版本不下载上游时区边界分片，不请求该域）。</li>
+          <li><strong>site groups 目录指针</strong>：<code>cdn.geospoof.com/site-groups/</code> — <strong>未启用</strong>（当前版本未实现 site groups 下载）。</li>
+          <li><strong>list link 列表主机</strong>：由用户填写的 https 列表 URL 主机 — <strong>未启用</strong>（当前版本未实现从链接下载列表）。</li>
+          <li><strong>IP echo（公网 IP 检测，4 个端点）</strong>：<code>checkip.amazonaws.com</code>、<code>www.cloudflare.com/cdn-cgi/trace</code>、<code>whatismyip.akamai.com</code>、<code>api.ipify.org</code> — <strong>未启用</strong>（当前版本未实现 VPN 同步 / IP 检测）。</li>
+          <li><strong>geo 地理定位（4 个服务）</strong>：<code>get.geojs.io</code>、<code>free.freeipapi.com</code>、<code>reallyfreegeoip.org</code>、<code>ipinfo.io</code> — <strong>未启用</strong>（当前版本未实现 IP 地理定位）。</li>
+        </ul>
+      </div>
+      <div class="card about-card" id="about-privacy">
+        <h3>隐私边界</h3>
+        <p class="field-note" style="margin-top: 0;">以下五条是本扩展在隐私与伪装范围上的明确边界：</p>
+        <ul class="about-list" id="about-privacy-boundaries">
+          <li>不改变真实网络出口 IP：位置与时区伪装只改写浏览器端可见信号，出口 IP 由你配置的代理决定，请同时核对代理出口地区。</li>
+          <li>默认不伪造语言：语言伪装需在「信号伪装」中显式开启并保存后才生效；不开启时浏览器语言保持原样。</li>
+          <li>不绕过服务端检测或风控：伪装只对齐浏览器端信号，无法保证通过网站基于账号、行为或服务端 IP 的检测。</li>
+          <li>不追踪、不遥测：不收集浏览记录、不统计使用情况、不加载广告；设置与反向地理编码缓存只保存在本机浏览器存储中。</li>
+          <li>不提供取证级反指纹：反指纹加固仅覆盖本扩展明确列出的 API，不是完整匿名浏览器或隐私套件。</li>
+        </ul>
+      </div>
       <div class="card about-card">
         <h3>能力边界</h3>
         <p class="field-note" style="margin-top: 0;">以下五条说明本扩展“不做什么”，避免误解：</p>
@@ -1188,6 +1275,7 @@
     </section>
   </main>
 
+  <script src="geospoof-search.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

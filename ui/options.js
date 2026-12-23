@@ -16,6 +16,8 @@
     editingSwitchIndex: null,
     editingAuth: null,
     savingProfile: false,
+    pacMeta: {},
+    pacUpdating: false,
     switchBusy: false,
     switchProfiles: [],
     generalSettings: {},
@@ -563,7 +565,9 @@
         else if (profile.proxyForHttps || profile.proxyForHttp || profile.proxyForFtp) addr.textContent = '仅按协议分设';
         else addr.textContent = '未设置地址';
       } else if (profile.profileType === 'PacProfile') {
-        addr.textContent = 'PAC 脚本';
+        var pacMeta = state.pacMeta && state.pacMeta[profile.name];
+        var pacUrl = (pacMeta ? pacMeta.pacUrl : profile.pacUrl) || '';
+        addr.textContent = pacUrl ? 'PAC 脚本 · ' + pacUrl : 'PAC 脚本 · 本地脚本';
       } else if (profile.profileType === 'SwitchProfile') {
         addr.textContent = '自动切换 · 兜底 ' + (profile.defaultProfileName || 'direct');
       } else if (profile.profileType === 'VirtualProfile') {
@@ -689,8 +693,27 @@
     renderTable();
   }
 
+  async function loadPacMeta() {
+    var meta = {};
+    try {
+      var all = await send('getAll');
+      Object.keys(all || {}).forEach(function (key) {
+        var raw = all[key];
+        if (!raw || raw.profileType !== 'PacProfile') return;
+        var name = key.charAt(0) === '+' ? key.slice(1) : raw.name;
+        if (!name) return;
+        meta[name] = {
+          pacUrl: typeof raw.pacUrl === 'string' ? raw.pacUrl : '',
+          pacScript: typeof raw.pacScript === 'string' ? raw.pacScript : ''
+        };
+      });
+    } catch (error) { /* 读取不到元数据时列表退回通用文案 */ }
+    state.pacMeta = meta;
+  }
+
   async function reloadProfiles() {
     state.profiles = (await send('getSiteProxyProfiles')) || [];
+    await loadPacMeta();
     renderProfiles();
     renderProfileList();
     renderBackupProfiles();
@@ -1187,9 +1210,17 @@
     }
     var pacInput = $('profile-pac-url');
     if (pacInput) {
-      var pacLocked = !!(isPac && state.editingProfile);
-      pacInput.disabled = pacLocked;
-      pacInput.title = pacLocked ? '已有 PAC 情景模式暂只支持改名与颜色' : '';
+      pacInput.disabled = false;
+      pacInput.title = '';
+    }
+    var pacScript = $('profile-pac-script');
+    if (pacScript) pacScript.disabled = false;
+    if ($('profile-pac-update')) {
+      var pacEditable = !!(isPac && state.editingProfile && !state.pacUpdating);
+      $('profile-pac-update').disabled = !pacEditable;
+      $('profile-pac-update').title = pacEditable
+        ? '从上方 PAC 地址重新下载脚本（下载失败时保留原有脚本）'
+        : (isPac && state.editingProfile ? '正在更新…' : '保存 PAC 情景模式后可用');
     }
     if (isSwitch || isVirtual) {
       fillTargetOptions(state.pendingTarget || $('profile-target').value || 'direct', state.editingProfile);
@@ -1208,6 +1239,9 @@
     $('profile-port').value = '';
     $('profile-bypass').value = '';
     if ($('profile-pac-url')) $('profile-pac-url').value = '';
+    if ($('profile-pac-script')) $('profile-pac-script').value = '';
+    state.pacUpdating = false;
+    setStatus('profile-pac-msg', '', '');
     setProtocolRows(null);
     $('profile-auth-user').value = '';
     $('profile-auth-pass').value = '';
@@ -1242,12 +1276,17 @@
       $('profile-auth-pass').value = fallbackAuth ? (fallbackAuth.password || '') : '';
     } else if (type === 'PacProfile') {
       $('profile-pac-url').value = '';
+      if ($('profile-pac-script')) $('profile-pac-script').value = '';
+      setStatus('profile-pac-msg', '', '');
       try {
         var all = await send('getAll');
         if (state.editingProfile !== name) return;
         var raw = all && all['+' + name];
         if (raw && raw.pacUrl) $('profile-pac-url').value = raw.pacUrl;
-      } catch (error) { /* 读取不到 pacUrl 时留空即可，编辑态本就不允许改写 */ }
+        if (raw && typeof raw.pacScript === 'string' && $('profile-pac-script')) {
+          $('profile-pac-script').value = raw.pacScript;
+        }
+      } catch (error) { /* 读取不到字段时留空即可 */ }
     } else if (type === 'SwitchProfile' || type === 'VirtualProfile') {
       state.pendingTarget = profile.defaultProfileName || 'direct';
     }
@@ -1265,6 +1304,120 @@
     }
   }
 
+  // ---- P2-ZO-01：PacProfile 下载错误分类与「立即更新」 ----
+  var PAC_DOWNLOAD_ERRORS = {
+    NetworkError: { key: 'profileDownloadError_NetworkError', label: '网络不可用或连接失败' },
+    HttpError: { key: 'profileDownloadError_HttpError', label: 'HTTP 请求失败' },
+    HttpNotFoundError: { key: 'profileDownloadError_HttpNotFoundError', label: 'PAC 地址不存在（404）' },
+    HttpServerError: { key: 'profileDownloadError_HttpServerError', label: 'PAC 服务器错误（5xx）' },
+    ContentTypeRejectedError: { key: 'profileDownloadError_ContentTypeRejectedError', label: '返回内容不是 PAC 脚本' }
+  };
+
+  function classifyPacDownloadError(error) {
+    var name = error && error.name ? String(error.name) : '';
+    var info = PAC_DOWNLOAD_ERRORS[name];
+    if (info) return { key: info.key, label: info.label, name: name, message: (error && error.message) || '' };
+    return {
+      key: 'profileDownloadError',
+      label: 'PAC 下载失败',
+      name: name || 'Error',
+      message: (error && error.message) || ''
+    };
+  }
+
+  function formatPacDownloadError(error) {
+    var info = classifyPacDownloadError(error);
+    var text = '下载失败：' + info.label + '（' + info.key + '）';
+    if (info.message) text += ' — ' + info.message;
+    return text + '；已保留原有 PAC 脚本';
+  }
+
+  // updateProfile 的结果是 {key: profile|Error}；经后台 encodeError 后 Error 变成普通对象。
+  function pacErrorFromValue(value) {
+    if (!value || typeof value !== 'object') return null;
+    if (value instanceof Error) return value;
+    if (value._error === 'error') {
+      var decoded = new Error(value.message || 'PAC 下载失败');
+      if (value.name) decoded.name = value.name;
+      return decoded;
+    }
+    if (value.name && value.message && typeof value.profileType === 'undefined') {
+      var plain = new Error(value.message);
+      plain.name = value.name;
+      return plain;
+    }
+    return null;
+  }
+
+  function firstUpdateError(results) {
+    if (!results) return null;
+    if (results instanceof Error) return results;
+    if (typeof results !== 'object') return null;
+    var keys = Object.keys(results);
+    for (var i = 0; i < keys.length; i++) {
+      var error = pacErrorFromValue(results[keys[i]]);
+      if (error) return error;
+    }
+    return null;
+  }
+
+  function pacProfileFromResults(results, name) {
+    if (!results || typeof results !== 'object') return null;
+    var direct = results['+' + name];
+    if (direct && typeof direct === 'object' && direct.profileType === 'PacProfile') return direct;
+    var keys = Object.keys(results);
+    for (var i = 0; i < keys.length; i++) {
+      var value = results[keys[i]];
+      if (value && typeof value === 'object' && value.profileType === 'PacProfile' && value.name === name) return value;
+    }
+    return null;
+  }
+
+  async function updatePacProfile() {
+    var editing = state.editingProfile;
+    if (!editing || state.pacUpdating) return;
+    var url = String($('profile-pac-url').value || '').trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      setStatus('profile-pac-msg', '请先填写 http/https 的 PAC 脚本地址', 'err');
+      $('profile-pac-url').focus();
+      return;
+    }
+    var script = String($('profile-pac-script') ? $('profile-pac-script').value : '');
+    state.pacUpdating = true;
+    syncProfileTypeFields();
+    setStatus('profile-pac-msg', '正在下载 PAC 脚本…', '');
+    try {
+      // 先把表单当前内容落盘，保证「更新」针对的是用户刚填写的地址与脚本；
+      // 表单没有变化时跳过写入，避免无谓推进 revision。
+      var stored = state.pacMeta && state.pacMeta[editing];
+      var unchanged = !!stored && stored.pacUrl === url && stored.pacScript === script;
+      if (!unchanged) {
+        await send('updateProfilePac', editing, { pacUrl: url, pacScript: script });
+      }
+      var results = await send('updateProfile', editing, true);
+      var error = firstUpdateError(results);
+      if (error) {
+        setStatus('profile-pac-msg', formatPacDownloadError(error), 'err');
+        await reloadProfiles();
+        return;
+      }
+      var updated = pacProfileFromResults(results, editing);
+      if (updated) {
+        if (typeof updated.pacUrl === 'string') $('profile-pac-url').value = updated.pacUrl;
+        if (typeof updated.pacScript === 'string' && $('profile-pac-script')) {
+          $('profile-pac-script').value = updated.pacScript;
+        }
+      }
+      await reloadProfiles();
+      setStatus('profile-pac-msg', '已更新 ' + editing + ' 的 PAC 脚本', 'ok');
+    } catch (error) {
+      setStatus('profile-pac-msg', formatPacDownloadError(error), 'err');
+    } finally {
+      state.pacUpdating = false;
+      syncProfileTypeFields();
+    }
+  }
+
   async function saveProfile(event) {
     event.preventDefault();
     if (state.savingProfile) return;
@@ -1277,6 +1430,7 @@
     var bypass = [];
     var extra = {};
     var pacUrl = '';
+    var pacScript = '';
     var target = '';
 
     if (!name) { setStatus('profile-msg', '请填写代理名称', 'err'); $('profile-name').focus(); return; }
@@ -1314,8 +1468,20 @@
       if (color) extra.color = color;
     } else if (type === 'PacProfile') {
       pacUrl = String($('profile-pac-url').value || '').trim();
-      if (!editing && !/^https?:\/\/\S+$/i.test(pacUrl)) {
+      var rawPacScript = String($('profile-pac-script') ? $('profile-pac-script').value : '');
+      pacScript = rawPacScript.trim() ? rawPacScript : '';
+      if (/^file:/i.test(pacUrl)) {
+        setStatus('profile-msg', 'PAC 地址不可用：file:// 地址不受支持，请改用 http/https 地址，或把脚本粘贴到「PAC 脚本内容」', 'err');
+        $('profile-pac-url').focus();
+        return;
+      }
+      if (pacUrl && !/^https?:\/\/\S+$/i.test(pacUrl)) {
         setStatus('profile-msg', '请填写 PAC 脚本地址（http/https URL）', 'err');
+        $('profile-pac-url').focus();
+        return;
+      }
+      if (!pacUrl && !pacScript) {
+        setStatus('profile-msg', 'PAC 地址与 PAC 脚本不能同时为空：请填写远程地址或粘贴本地脚本', 'err');
         $('profile-pac-url').focus();
         return;
       }
@@ -1344,7 +1510,7 @@
         if (type === 'FixedProfile') {
           await send('updateProfileProxy', finalName, proxy, bypass, extra);
         } else if (type === 'PacProfile') {
-          // 后台暂无更新 PacProfile 的接口：编辑态仅应用改名与颜色。
+          await send('updateProfilePac', finalName, { pacUrl: pacUrl, pacScript: pacScript });
           if (color) await send('setProfileColor', finalName, color);
         } else if (type === 'SwitchProfile') {
           await send('setDefaultProfile', finalName, target);
@@ -1373,7 +1539,7 @@
         if (color) payload.color = color;
         await send('addProfile', payload);
       } else if (type === 'PacProfile') {
-        var pacPayload = { name: finalName, profileType: 'PacProfile', pacUrl: pacUrl };
+        var pacPayload = { name: finalName, profileType: 'PacProfile', pacUrl: pacUrl, pacScript: pacScript };
         if (color) pacPayload.color = color;
         await send('addProfile', pacPayload);
       } else if (type === 'SwitchProfile') {
@@ -2100,6 +2266,7 @@
     try {
       state.signals = await send('getSignalSpoofConfig');
       fillSignals(state.signals);
+      await loadDebuggerOptions();
     } catch (error) {
       setStatus('signals-msg', error.message || '读取信号设置失败', 'err');
     }
@@ -2124,6 +2291,111 @@
       setStatus('signals-msg', '已保存，刷新网页后生效', 'ok');
     } catch (error) {
       setStatus('signals-msg', error.message || '保存失败', 'err');
+    }
+  }
+
+  // ---- P2-GEO-01：引擎级时区（Chrome debugger / CDP） ----
+  // 帮助条文案键名沿用计划中的 i18n key；本页 UI 为中文直写，其他语言回退由浏览器处理。
+  var DEBUGGER_BANNER_TEXT = {
+    debuggerBannerHelp_text: '引擎级时区需要 Chrome 的调试器权限。开启后，浏览器顶部会持续显示「已开始调试此浏览器」提示条；这是浏览器行为，关闭此开关后提示即消失。该功能仅覆盖时区，地理位置、语言与 WebRTC 仍由注入层伪装。',
+    debuggerBannerHelp_link: '了解详情',
+    debuggerBannerHelp_closeAria: '关闭引擎级时区帮助提示'
+  };
+  window.OmegaGeoSpoofDebuggerText = DEBUGGER_BANNER_TEXT;
+
+  function permissionCall(method, permissions) {
+    return new Promise(function (resolve) {
+      var api = (typeof chrome !== 'undefined' && chrome.permissions) ? chrome.permissions : null;
+      if (!api || typeof api[method] !== 'function') { resolve(null); return; }
+      var settled = false;
+      function done(value) {
+        if (settled) return;
+        settled = true;
+        resolve(value === true);
+      }
+      try {
+        var ret = api[method]({ permissions: permissions }, function (granted) { done(granted === true); });
+        if (ret && typeof ret.then === 'function') {
+          ret.then(done, function () { done(false); });
+        }
+      } catch (e) { done(false); }
+    });
+  }
+
+  async function updateGeoDebuggerConfig(patch) {
+    // setGeoSpoofConfig 的 enabled 等字段是无条件写入的，因此必须提交完整当前配置合并补丁。
+    var cfg = await send('getGeoSpoofConfig');
+    var merged = {};
+    Object.keys(cfg || {}).forEach(function (key) { merged[key] = cfg[key]; });
+    Object.keys(patch || {}).forEach(function (key) { merged[key] = patch[key]; });
+    return await send('setGeoSpoofConfig', merged);
+  }
+
+  function fillDebuggerOptions(cfg) {
+    cfg = cfg || {};
+    var checkbox = $('geo-debugger-enabled');
+    if (!checkbox) return;
+    checkbox.checked = cfg.debuggerModeEnabled === true;
+    var help = $('geo-debugger-help');
+    if (help) help.hidden = cfg.debuggerBannerHelpDismissed === true;
+    if ($('geo-debugger-help-text')) $('geo-debugger-help-text').textContent = DEBUGGER_BANNER_TEXT.debuggerBannerHelp_text;
+    if ($('geo-debugger-help-link')) $('geo-debugger-help-link').textContent = DEBUGGER_BANNER_TEXT.debuggerBannerHelp_link;
+    if ($('geo-debugger-help-dismiss')) $('geo-debugger-help-dismiss').setAttribute('aria-label', DEBUGGER_BANNER_TEXT.debuggerBannerHelp_closeAria);
+    var msg = $('geo-debugger-msg');
+    if (!msg) return;
+    msg.className = 'msg status-row';
+    if (cfg.debuggerModeEnabled !== true) {
+      msg.textContent = '引擎级时区未启用（HTTP 时间头与 DNS 层不在范围）';
+    } else if (cfg.enabled !== true) {
+      msg.textContent = '引擎级时区已开启，但位置伪装总开关未打开；开启位置伪装后生效。';
+    } else {
+      msg.textContent = '引擎级时区已启用；浏览器顶部会显示「已开始调试此浏览器」，关闭此开关后提示消失。';
+    }
+  }
+
+  async function loadDebuggerOptions() {
+    try {
+      var cfg = await send('getGeoSpoofConfig');
+      fillDebuggerOptions(cfg);
+    } catch (error) {
+      setStatus('geo-debugger-msg', error.message || '读取引擎级时区设置失败', 'err');
+    }
+  }
+
+  async function saveDebuggerMode(enabled) {
+    var permissionNote = '';
+    if (enabled) {
+      // webNavigation 是可选权限：仅在用户开启引擎级时区时按需申请；拒绝不影响根时区，自动回退 tabs.onUpdated。
+      var granted = await permissionCall('contains', ['webNavigation']);
+      if (granted === false) granted = await permissionCall('request', ['webNavigation']);
+      if (granted === false) permissionNote = '（webNavigation 未授权，已回退到 tabs.onUpdated）';
+    }
+    try {
+      var saved = await updateGeoDebuggerConfig({ debuggerModeEnabled: enabled === true });
+      state.geoSpoof = saved;
+      fillDebuggerOptions(saved);
+      if (!enabled) {
+        // 关闭时归还可选权限；失败不影响关闭结果。
+        permissionCall('remove', ['webNavigation']);
+      }
+      setStatus('geo-debugger-msg',
+        (enabled ? '已开启引擎级时区，刷新网页或重新打开标签后生效' : '已关闭引擎级时区，恢复注入层时区伪装') + permissionNote,
+        'ok');
+    } catch (error) {
+      try { fillDebuggerOptions(await send('getGeoSpoofConfig')); } catch (e) { /* ignore */ }
+      setStatus('geo-debugger-msg', (error.message || '保存失败') + '（引擎级时区未更改）', 'err');
+    }
+  }
+
+  async function dismissDebuggerHelp() {
+    try {
+      var saved = await updateGeoDebuggerConfig({ debuggerBannerHelpDismissed: true });
+      state.geoSpoof = saved;
+      fillDebuggerOptions(saved);
+      if ($('geo-debugger-help')) $('geo-debugger-help').hidden = true;
+      setStatus('geo-debugger-msg', saved.debuggerModeEnabled === true ? '已关闭帮助提示；引擎级时区保持开启' : '已关闭帮助提示', 'ok');
+    } catch (error) {
+      setStatus('geo-debugger-msg', '保存帮助提示状态失败：' + (error.message || ''), 'err');
     }
   }
 
@@ -2473,12 +2745,32 @@
       if (changes.geoSpoof) {
         state.geoSpoof = changes.geoSpoof.newValue || null;
         fillGeoSpoof(state.geoSpoof);
+        fillDebuggerOptions(state.geoSpoof);
         renderFavorites();
         syncFavoriteStar();
       }
       if (changes.signalSpoof) {
         state.signals = changes.signalSpoof.newValue || null;
         fillSignals(state.signals);
+      }
+    });
+  }
+
+  // ---- P2-GEO-04：城市搜索（Nominatim）UI 由 ui/geospoof-search.js 挂载，这里只负责把结果写回坐标输入框 ----
+  function bindCitySearch() {
+    var api = window.GeoSpoofSearch;
+    if (!api || typeof api.mount !== 'function') return;
+    api.mount({
+      onPick: function (lat, lng, displayName) {
+        var latEl = $('geo-lat');
+        var lngEl = $('geo-lng');
+        if (!latEl || !lngEl) return;
+        latEl.value = lat.toFixed(6);
+        lngEl.value = lng.toFixed(6);
+        setGeoValidity(latEl, '');
+        setGeoValidity(lngEl, '');
+        updateCoordsHint('已从城市搜索填入坐标：' + lat.toFixed(5) + ', ' + lng.toFixed(5) + '（' + displayName + '）。请按需调整时区偏移后保存。', 'ok');
+        syncFavoriteStar();
       }
     });
   }
@@ -2496,9 +2788,11 @@
       state.enabled = results[2] !== false;
       $('site-proxy-enabled').checked = state.enabled;
       $('subresource-enabled').checked = results[3] !== false;
+      await loadPacMeta();
       initAppearance();
       bindCoordinatePaste();
       bindFavorites();
+      bindCitySearch();
       bindClearButtons();
       resetProfileForm();
       renderProfiles();
@@ -2545,6 +2839,7 @@
 
     $('profile-form').addEventListener('submit', saveProfile);
     if ($('profile-type')) $('profile-type').addEventListener('change', syncProfileTypeFields);
+    if ($('profile-pac-update')) $('profile-pac-update').addEventListener('click', updatePacProfile);
     $('attach-current').addEventListener('click', attachToCurrentProfile);
     $('switch-profile').addEventListener('change', function () {
       resetSwitchForm();
@@ -2596,6 +2891,12 @@
     $('geo-clear').addEventListener('click', clearGeoSpoof);
     $('geo-enabled').addEventListener('change', saveGeoSpoof);
     $('signals-save').addEventListener('click', saveSignals);
+    if ($('geo-debugger-enabled')) {
+      $('geo-debugger-enabled').addEventListener('change', function () { saveDebuggerMode(this.checked); });
+    }
+    if ($('geo-debugger-help-dismiss')) {
+      $('geo-debugger-help-dismiss').addEventListener('click', dismissDebuggerHelp);
+    }
 
     $('startup-profile').addEventListener('change', function () {
       saveGeneralSettings({ startupProfileName: $('startup-profile').value });

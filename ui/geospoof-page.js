@@ -122,6 +122,23 @@
     return FRACTIONAL_TZ_ALIASES[String(mins)] || 'UTC';
   })();
 
+  /* P2-GEO-01：引擎级时区回退（GEO 2.4.5）。载荷只带布尔标记；每个 frame 自己比对
+     原生引擎时区与目标时区。一致 → Date/Intl/Temporal 保持原生；不一致或未稳定 → 注入覆盖。 */
+  var engineTimezone = cfg.engineTimezone === true;
+  function sameTimezoneId(a, b) {
+    var x = String(a || '').toLowerCase(), y = String(b || '').toLowerCase();
+    if (x === y) return true;
+    // Chrome 对零偏移可能报 "UTC"，与 "Etc/GMT" 等价。
+    var utcA = x === 'utc' || x === 'etc/gmt' || x === 'etc/utc' || x === 'gmt';
+    var utcB = y === 'utc' || y === 'etc/gmt' || y === 'etc/utc' || y === 'gmt';
+    return utcA && utcB;
+  }
+  var engineReportsZone = false;
+  if (geoOn && engineTimezone) {
+    try { engineReportsZone = sameTimezoneId(realTimeZoneId, tzName); } catch (e) { engineReportsZone = false; }
+  }
+  var injectTimezone = geoOn && !engineReportsZone;
+
   /* ---------- 通用工具：函数形状 / 描述符 / 掩码（P1-GEO-07） ---------- */
   // 覆盖注册表：WeakMap（O(1)，被覆盖函数作为键，GC 可回收）。
   var masked = new WeakMap();
@@ -1022,7 +1039,7 @@
       def(DP, name, function (locales, options) {
         var effLocales = resolveEffectiveLocales(locales);
         var effOptions = options;
-        if (geoOn && !hasExplicitTimezone(options)) effOptions = withTimezone(options, tzName);
+        if (injectTimezone && !hasExplicitTimezone(options)) effOptions = withTimezone(options, tzName);
         if (effLocales === locales && effOptions === options) {
           return Reflect.apply(nativeFn, this, arguments);
         }
@@ -1071,7 +1088,7 @@
         var newTarget = new.target || Native;
         var effLocales = resolveEffectiveLocales(locales);
         var effOptions = options;
-        if (forceTimezone && geoOn && !hasExplicitTimezone(options)) {
+        if (forceTimezone && injectTimezone && !hasExplicitTimezone(options)) {
           effOptions = withTimezone(options, tzName);
         }
         var instance;
@@ -1378,6 +1395,19 @@
       return alias || 'UTC';
     }
     var tzName = geoOn ? tzNameForMinutes(Math.round(tzOffset * 60)) : 'UTC';
+    // P2-GEO-01：Worker 同样自行比对引擎时区与载荷时区；一致则保持原生时间，仅做 locale 伪装。
+    var workerEngineTimezone = zo.engineTimezone === true;
+    var workerEngineReportsZone = false;
+    var injectTimezone = geoOn;
+    if (geoOn && workerEngineTimezone && typeof NativeDTF === 'function') {
+      try {
+        var engineTz = new NativeDTF().resolvedOptions().timeZone || '';
+        workerEngineReportsZone = String(engineTz).toLowerCase() === String(tzName).toLowerCase() ||
+          ((String(engineTz).toLowerCase() === 'utc' || String(engineTz).toLowerCase() === 'etc/gmt') &&
+           (String(tzName).toLowerCase() === 'utc' || String(tzName).toLowerCase() === 'etc/gmt'));
+        injectTimezone = geoOn && !workerEngineReportsZone;
+      } catch (e) { workerEngineReportsZone = false; injectTimezone = geoOn; }
+    }
     // 引擎支持探测：不支持则整个 locale 视为 off
     if (localeOn) {
       try {
@@ -1476,8 +1506,8 @@
       if (typeof locales !== 'object') return false;
       try { return !(Number(locales.length) > 0); } catch (e) { return false; }
     }
-    // ---- Date 本地时间 ----
-    if (geoOn) {
+    // ---- Date 本地时间（引擎已稳定提供目标时区时跳过，避免双重偏移） ----
+    if (injectTimezone) {
       var DP = RealDate.prototype;
       var O = {};
       ['getTime', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds',
@@ -1609,7 +1639,7 @@
       def(DPE, name, function (locales, options) {
         var effLocales = (localeOn && locale && isDefaultLocaleRequest(locales)) ? locale : locales;
         var effOptions = options;
-        if (geoOn && !hasExplicitTimezone(options)) effOptions = withTimezone(options, tzName);
+        if (injectTimezone && !hasExplicitTimezone(options)) effOptions = withTimezone(options, tzName);
         if (effLocales === locales && effOptions === options) return Reflect.apply(nativeFn, this, arguments);
         try { return Reflect.apply(nativeFn, this, [effLocales, effOptions]); } catch (e) { return Reflect.apply(nativeFn, this, arguments); }
       });
@@ -1655,7 +1685,7 @@
         var defaultLocaleReq = !!(localeOn && locale && isDefaultLocaleRequest(locales));
         var effLocales = defaultLocaleReq ? locale : locales;
         var effOptions = options;
-        if (geoOn && !hasExplicitTimezone(options)) effOptions = withTimezone(options, tzName);
+        if (injectTimezone && !hasExplicitTimezone(options)) effOptions = withTimezone(options, tzName);
         var inst = Reflect.construct(NativeDTF, [effLocales, effOptions], newTarget);
         if (defaultLocaleReq) {
           try { injectedLocaleTags.set(inst, locale); } catch (e) {}
@@ -1683,7 +1713,7 @@
       } catch (e) {}
     }
     // ---- Temporal.Now ----
-    if (geoOn && g.Temporal && g.Temporal.Now && typeof g.Temporal.Now === 'object') {
+    if (injectTimezone && g.Temporal && g.Temporal.Now && typeof g.Temporal.Now === 'object') {
       var TNow = g.Temporal.Now;
       ['instant', 'plainDateTime', 'plainDateTimeISO', 'zonedDateTime', 'zonedDateTimeISO'].forEach(function (name) {
         var nativeFn = TNow[name];
@@ -1742,7 +1772,7 @@
   function installWorkerScopeShim() {
     var payload = JSON.stringify({
       enabled: geoOn, lat: lat, lng: lng, accuracy: acc, tzOffset: off, localeEnabled: localeOn,
-      locale: locale, antiFingerprint: antiFp
+      locale: locale, antiFingerprint: antiFp, engineTimezone: engineTimezone
     });
     var shim = '(function(zo){(' + nativeFunctionToString.call(spoofWorkerMain) + ')(zo);})(' + payload + ');\n';
 
@@ -1989,8 +2019,9 @@
   if (geoOn) {
     try { installGeolocation(); } catch (e) {}
     try { installPermissions(); } catch (e) {}
-    try { installTimezone(); } catch (e) {}
-    try { installTemporal(); } catch (e) {}
+    // P2-GEO-01：引擎已报告目标时区时保持 Date/Temporal 原生，避免注入层二次平移。
+    if (injectTimezone) { try { installTimezone(); } catch (e) {} }
+    if (injectTimezone) { try { installTemporal(); } catch (e) {} }
     try { installLastModifiedOverride(); } catch (e) {}
     try {
       var XsltCtor = typeof XSLTProcessor === 'function' ? XSLTProcessor : null;

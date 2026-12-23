@@ -11,6 +11,8 @@ import "./js/log_error.js"
 //import "./log.js"
 //import "./lib/FileSaver/FileSaver.min.js"
 import "./js/omega_debug.js"
+// P2-GEO-01：chrome.debugger 引擎级时区控制器（必须在 background.js 之前加载）。
+import "./js/geo_debugger.js"
 import "./js/omega_pac.min.js"
 import "./js/omega_target.min.js"
 import "./js/omega_target_chromium_extension.min.js"

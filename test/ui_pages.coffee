@@ -1222,3 +1222,267 @@ describe 'options P1 UI（代理服务器与规则）', ->
         waitFor((-> dom2.window.document.documentElement.getAttribute('data-theme') == 'dark'), '系统深色时默认主题未解析为 dark')
       .then ->
         dom2.window.close()
+
+describe 'options P2 引擎级时区（t13）', ->
+  it 'P2-GEO-01 引擎级时区：按需申请 webNavigation、完整配置保存、帮助条不再提示与关闭恢复注入', ->
+    opts = makeOptions()
+    chrome = null
+    dom = null
+    perms = []
+    opts.setGeoSpoofConfig({enabled: true, lat: 35.6762, lng: 139.6503, accuracy: 20, tzOffset: 9, scopeMode: 'all', scopeList: [], siteLocations: []})
+    .then ->
+      chrome = makeChrome(opts, 'https://example.com/')
+      chrome.permissions =
+        contains: (p, cb) -> perms.push('contains'); cb(false)
+        request: (p, cb) -> perms.push('request:' + p.permissions.join(',')); cb(true)
+        remove: (p, cb) -> perms.push('remove:' + p.permissions.join(',')); cb()
+      dom = mount('ui/options.html', 'ui/options.js', chrome)
+      doc = dom.window.document
+      showPane(dom, 'signals')
+      waitFor((-> doc.getElementById('geo-debugger-msg')?.textContent.indexOf('未启用') >= 0), '引擎级时区初始状态未渲染')
+    .then ->
+      doc = dom.window.document
+      win = dom.window
+      checkbox = doc.getElementById('geo-debugger-enabled')
+      help = doc.getElementById('geo-debugger-help')
+      msg = doc.getElementById('geo-debugger-msg')
+      expect(checkbox).to.exist
+      expect(checkbox.checked).to.equal false
+      expect(help.hidden).to.equal false
+      expect(msg.textContent).to.contain '引擎级时区未启用'
+      expect(win.OmegaGeoSpoofDebuggerText.debuggerBannerHelp_text).to.be.a('string')
+      expect(doc.getElementById('geo-debugger-help-link').getAttribute('href')).to.equal 'https://geospoof.com/engine-level-spoofing'
+      # 开启：先 contains(false) -> request(webNavigation) 授权；保存完整配置（enabled/lat 不丢）。
+      checkbox.checked = true
+      checkbox.dispatchEvent(new win.Event('change', {bubbles: true}))
+      waitFor((-> opts.getGeoSpoofConfig().debuggerModeEnabled == true), 'debuggerModeEnabled 未保存')
+    .then ->
+      doc = dom.window.document
+      win = dom.window
+      checkbox = doc.getElementById('geo-debugger-enabled')
+      help = doc.getElementById('geo-debugger-help')
+      msg = doc.getElementById('geo-debugger-msg')
+      expect(perms).to.deep.equal ['contains', 'request:webNavigation']
+      cfg = opts.getGeoSpoofConfig()
+      expect(cfg.enabled).to.equal true
+      expect(cfg.lat).to.equal 35.6762
+      expect(cfg.tzOffset).to.equal 9
+      expect(cfg.debuggerModeEnabled).to.equal true
+      expect(help.hidden).to.equal false
+      expect(msg.textContent).to.contain '已开启引擎级时区'
+      expect(msg.textContent).to.not.contain '回退'
+      # 不再提示：持久化 debuggerBannerHelpDismissed 并隐藏帮助条，不关闭引擎开关。
+      click(dom, doc.getElementById('geo-debugger-help-dismiss'))
+      waitFor((-> opts.getGeoSpoofConfig().debuggerBannerHelpDismissed == true), '帮助条关闭状态未保存')
+    .then ->
+      doc = dom.window.document
+      win = dom.window
+      expect(opts.getGeoSpoofConfig().debuggerModeEnabled).to.equal true
+      expect(doc.getElementById('geo-debugger-help').hidden).to.equal true
+      expect(doc.getElementById('geo-debugger-msg').textContent).to.contain '保持开启'
+      # 关闭：保留位置伪装总开关，归还 webNavigation 可选权限，状态回到未启用文案。
+      checkbox = doc.getElementById('geo-debugger-enabled')
+      checkbox.checked = false
+      checkbox.dispatchEvent(new win.Event('change', {bubbles: true}))
+      waitFor((-> opts.getGeoSpoofConfig().debuggerModeEnabled == false), '关闭引擎级时区未保存')
+    .then ->
+      cfg = opts.getGeoSpoofConfig()
+      expect(cfg.enabled).to.equal true
+      expect(cfg.lat).to.equal 35.6762
+      expect(cfg.debuggerModeEnabled).to.equal false
+      expect(cfg.debuggerBannerHelpDismissed).to.equal true
+      expect(perms).to.include 'remove:webNavigation'
+      expect(dom.window.document.getElementById('geo-debugger-msg').textContent).to.contain '已关闭引擎级时区'
+      dom.window.close()
+
+describe 'options P2 PAC 脚本（t25）', ->
+  paddrOf = (doc, name) ->
+    for li in doc.querySelectorAll('#profile-list .profile-item')
+      return li.querySelector('.paddr')?.textContent if li.querySelector('.pname')?.textContent == name
+    ''
+
+  it 'P2-ZO-01 新建 PacProfile 可同时保存 pacUrl 与本地 pacScript（含前端拦截）', ->
+    opts = makeOptions()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    win = dom.window
+    showPane(dom, 'servers')
+    waitFor((-> doc.getElementById('profile-type')?.options.length == 4), '情景模式类型未初始化')
+    .then ->
+      type = doc.getElementById('profile-type')
+      type.value = 'PacProfile'
+      type.dispatchEvent(new win.Event('change', {bubbles: true}))
+      expect(doc.getElementById('profile-pac-fields').hidden).to.equal false
+      expect(doc.getElementById('profile-pac-note').textContent).to.contain 'file://'
+      expect(doc.getElementById('profile-pac-update').disabled).to.equal true
+      doc.getElementById('profile-name').value = 'pac-script-ui'
+      doc.getElementById('profile-pac-url').value = 'https://example.com/proxy.pac'
+      doc.getElementById('profile-pac-script').value = 'function FindProxyForURL(url, host) { return "DIRECT"; }'
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> doc.getElementById('profile-msg').textContent.indexOf('已添加 pac-script-ui') >= 0), '保存成功提示缺失')
+    .then ->
+      saved = opts._options['+pac-script-ui']
+      expect(saved.profileType).to.equal 'PacProfile'
+      expect(saved.pacUrl).to.equal 'https://example.com/proxy.pac'
+      expect(saved.pacScript).to.contain 'FindProxyForURL'
+      expect(doc.getElementById('profile-type').value).to.equal 'FixedProfile'
+      expect(doc.getElementById('profile-pac-script').value).to.equal ''
+      # 仅本地脚本（空 URL）也允许保存
+      type = doc.getElementById('profile-type')
+      type.value = 'PacProfile'
+      type.dispatchEvent(new win.Event('change', {bubbles: true}))
+      doc.getElementById('profile-name').value = 'pac-local-ui'
+      doc.getElementById('profile-pac-url').value = ''
+      doc.getElementById('profile-pac-script').value = 'function FindProxyForURL(){return "PROXY 1.2.3.4:8080";}'
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> opts._options['+pac-local-ui']?.pacScript?.indexOf('1.2.3.4') >= 0), '纯本地脚本 PAC 未保存')
+    .then ->
+      expect(opts._options['+pac-local-ui'].pacUrl).to.equal ''
+      # 空 URL + 空脚本：前端拦截
+      type = doc.getElementById('profile-type')
+      type.value = 'PacProfile'
+      type.dispatchEvent(new win.Event('change', {bubbles: true}))
+      doc.getElementById('profile-name').value = 'pac-empty-ui'
+      doc.getElementById('profile-pac-url').value = ''
+      doc.getElementById('profile-pac-script').value = '   '
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> doc.getElementById('profile-msg').textContent.indexOf('不能同时为空') >= 0), '空 PAC 未被拦截')
+    .then ->
+      expect(opts._options['+pac-empty-ui']).to.equal undefined
+      # file:// 地址：前端拦截并提示
+      doc.getElementById('profile-name').value = 'pac-file-ui'
+      doc.getElementById('profile-pac-url').value = 'file:///tmp/proxy.pac'
+      doc.getElementById('profile-pac-script').value = ''
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> doc.getElementById('profile-msg').textContent.indexOf('file://') >= 0), 'file:// PAC 未提示')
+    .then ->
+      expect(opts._options['+pac-file-ui']).to.equal undefined
+      dom.window.close()
+
+  it 'P2-ZO-01 编辑已有 PacProfile 保存 pacUrl/pacScript，并在列表展示地址', ->
+    opts = makeOptions()
+    opts._options['+pac-edit'] =
+      name: 'pac-edit'
+      profileType: 'PacProfile'
+      pacUrl: 'https://old.example/p.pac'
+      pacScript: 'function FindProxyForURL(){return "DIRECT";}'
+      revision: 'r1'
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    win = dom.window
+    showPane(dom, 'servers')
+    waitFor((-> doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-edit"]')), 'PAC 编辑按钮未渲染')
+    .then ->
+      item = null
+      for li in doc.querySelectorAll('#profile-list .profile-item')
+        item = li if li.querySelector('.pname').textContent == 'pac-edit'
+      expect(item).to.exist
+      expect(item.querySelector('.paddr').textContent).to.contain 'https://old.example/p.pac'
+      click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-edit"]'))
+      waitFor((-> doc.getElementById('profile-pac-script').value.indexOf('DIRECT') >= 0), '编辑未回填 PAC 脚本')
+    .then ->
+      expect(doc.getElementById('profile-pac-url').value).to.equal 'https://old.example/p.pac'
+      expect(doc.getElementById('profile-pac-update').disabled).to.equal false
+      doc.getElementById('profile-pac-url').value = 'https://new.example/p.pac'
+      doc.getElementById('profile-pac-script').value = 'function FindProxyForURL(){return "PROXY 9.9.9.9:80";}'
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> opts._options['+pac-edit']?.pacUrl == 'https://new.example/p.pac'), '编辑 Pac 未保存地址')
+    .then ->
+      saved = opts._options['+pac-edit']
+      expect(saved.pacScript).to.contain '9.9.9.9'
+      expect(doc.getElementById('profile-msg').textContent).to.contain '已更新 pac-edit'
+      waitFor((-> paddrOf(doc, 'pac-edit').indexOf('https://new.example/p.pac') >= 0), '列表未展示新 PAC 地址')
+    .then ->
+      dom.window.close()
+
+  it 'P2-ZO-01 立即更新：下载成功替换 pacScript 并刷新表单', ->
+    opts = makeOptions()
+    opts._options['+pac-dl'] =
+      name: 'pac-dl'
+      profileType: 'PacProfile'
+      pacUrl: 'https://dl.example/p.pac'
+      pacScript: 'function FindProxyForURL(){return "DIRECT";}'
+      revision: 'r1'
+    remote = 'function FindProxyForURL(url, host) { return "PROXY 5.6.7.8:3128"; }'
+    fetches = []
+    opts.fetchUrl = (url, headers, bypass, hints) ->
+      fetches.push({url: url, bypass: bypass})
+      Promise.resolve remote
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    showPane(dom, 'servers')
+    waitFor((-> doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-dl"]')), 'PAC 编辑按钮未渲染')
+    .then ->
+      click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-dl"]'))
+      waitFor((-> doc.getElementById('profile-pac-script').value.indexOf('DIRECT') >= 0), '编辑未回填 PAC 脚本')
+    .then ->
+      click(dom, doc.getElementById('profile-pac-update'))
+      waitFor((-> opts._options['+pac-dl']?.pacScript?.indexOf('5.6.7.8') >= 0), '立即更新未写回新脚本', 5000)
+    .then ->
+      expect(fetches.length).to.equal 1
+      expect(fetches[0].url).to.equal 'https://dl.example/p.pac'
+      expect(fetches[0].bypass).to.equal true
+      expect(doc.getElementById('profile-pac-script').value).to.contain '5.6.7.8'
+      expect(doc.getElementById('profile-pac-msg').textContent).to.contain '已更新 pac-dl 的 PAC 脚本'
+      dom.window.close()
+
+  it 'P2-ZO-01 立即更新失败：404 显示分类且旧脚本/sha256/revision 不变', ->
+    opts = makeOptions()
+    oldScript = 'function FindProxyForURL(){return "DIRECT";}'
+    opts._options['+pac-404'] =
+      name: 'pac-404'
+      profileType: 'PacProfile'
+      pacUrl: 'https://dl.example/missing.pac'
+      pacScript: oldScript
+      sha256: 'oldhash'
+      revision: 'r1'
+    opts.fetchUrl = ->
+      error = new Error('404 Not Found')
+      error.name = 'HttpNotFoundError'
+      Promise.reject error
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    showPane(dom, 'servers')
+    waitFor((-> doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-404"]')), 'PAC 编辑按钮未渲染')
+    .then ->
+      click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-404"]'))
+      waitFor((-> doc.getElementById('profile-pac-script').value.indexOf('DIRECT') >= 0), '编辑未回填 PAC 脚本')
+    .then ->
+      click(dom, doc.getElementById('profile-pac-update'))
+      waitFor((-> doc.getElementById('profile-pac-msg').textContent.indexOf('profileDownloadError_HttpNotFoundError') >= 0 and doc.getElementById('profile-pac-update').disabled == false), '404 错误分类未显示', 5000)
+    .then ->
+      saved = opts._options['+pac-404']
+      expect(saved.pacScript).to.equal oldScript
+      expect(saved.sha256).to.equal 'oldhash'
+      expect(saved.revision).to.equal 'r1'
+      expect(doc.getElementById('profile-pac-msg').textContent).to.contain '已保留原有 PAC 脚本'
+      expect(doc.getElementById('profile-pac-script').value).to.equal oldScript
+      dom.window.close()
+
+  it 'P2-ZO-01 立即更新失败：网络错误归类为 profileDownloadError_NetworkError', ->
+    opts = makeOptions()
+    opts._options['+pac-net'] =
+      name: 'pac-net'
+      profileType: 'PacProfile'
+      pacUrl: 'https://dl.example/net.pac'
+      pacScript: 'function FindProxyForURL(){return "DIRECT";}'
+      revision: 'r1'
+    opts.fetchUrl = ->
+      error = new Error('Failed to fetch')
+      error.name = 'NetworkError'
+      Promise.reject error
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    showPane(dom, 'servers')
+    waitFor((-> doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-net"]')), 'PAC 编辑按钮未渲染')
+    .then ->
+      click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="pac-net"]'))
+      waitFor((-> doc.getElementById('profile-pac-script').value.indexOf('DIRECT') >= 0), '编辑未回填 PAC 脚本')
+    .then ->
+      click(dom, doc.getElementById('profile-pac-update'))
+      waitFor((-> doc.getElementById('profile-pac-msg').textContent.indexOf('profileDownloadError_NetworkError') >= 0), '网络错误分类未显示', 5000)
+    .then ->
+      expect(doc.getElementById('profile-pac-msg').textContent).to.contain '网络不可用或连接失败'
+      expect(opts._options['+pac-net'].pacScript).to.contain 'DIRECT'
+      dom.window.close()
+

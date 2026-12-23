@@ -30,6 +30,8 @@ const compile = (coffeePath, outName) => {
 };
 compile(path.join(extCoffeeDir,'background_preload.coffee'), 'background_preload.js');
 compile(path.join(extCoffeeDir,'omega_debug.coffee'), 'omega_debug.js');
+// P2-GEO-01：引擎级时区（chrome.debugger / CDP）；独立编译，由 x-background.js 在 background.js 前加载。
+compile(path.join(extCoffeeDir,'geo_debugger.coffee'), 'geo_debugger.js');
 compile(path.join(extCoffeeDir,'background.coffee'), 'background.js');
 compile(path.join(extCoffeeDir,'log_error.coffee'), 'log_error.js');
 
@@ -98,6 +100,8 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     copyFile(path.join(ROOT,'ui/temp_rules.js'), path.join(DIST,'popup/temp_rules/js/temp_rules.js'));
     copyFile(path.join(ROOT,'ui/options.html'), path.join(DIST,'options.html'));
     copyFile(path.join(ROOT,'ui/options.js'), path.join(DIST,'options.js'));
+    // P2-GEO-04：选项页城市搜索（Nominatim 客户端 + 结果 UI），由 options.html 在 options.js 之前加载
+    copyFile(path.join(ROOT,'ui/geospoof-search.js'), path.join(DIST,'geospoof-search.js'));
     copyFile(path.join(ROOT,'ui/geospoof-content.js'), path.join(DIST,'geospoof-content.js'));
     copyFile(path.join(ROOT,'ui/geospoof-page.js'), path.join(DIST,'geospoof-page.js'));
 

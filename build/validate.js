@@ -58,7 +58,7 @@ for (const [size, iconPath] of Object.entries(manifest.icons || {})) {
 
 const permissions = manifest.permissions || [];
 const requiredPermissions = TARGET === 'chrome'
-  ? ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestAuthProvider', 'declarativeNetRequest']
+  ? ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestAuthProvider', 'declarativeNetRequest', 'debugger']
   : ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestBlocking'];
 for (const permission of requiredPermissions) {
   check(permissions.includes(permission), 'permission present: ' + permission);
@@ -68,6 +68,11 @@ check((manifest.host_permissions || []).includes('<all_urls>'), 'host permission
 if (TARGET === 'chrome') {
   check(!manifest.browser_specific_settings, 'chrome manifest has no browser_specific_settings');
   check(manifest.background && manifest.background.type === 'module', 'chrome background is a module service worker');
+  // P2-GEO-01：debugger 为必选权限（Chrome 不允许 optional debugger）；webNavigation 仅在用户开启引擎级时区时按需申请。
+  check(Array.isArray(manifest.optional_permissions) && manifest.optional_permissions.includes('webNavigation'),
+    'optional permission present: webNavigation');
+  check(exists('js/geo_debugger.js'), 'geo debugger script emitted');
+  check(permissions.includes('debugger'), 'permission present: debugger');
 } else {
   const gecko = manifest.browser_specific_settings && manifest.browser_specific_settings.gecko;
   check(!!gecko && typeof gecko.id === 'string' && /^[^@]+@[^@]+$/.test(gecko.id), 'gecko id is email-like');
