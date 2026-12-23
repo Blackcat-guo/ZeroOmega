@@ -125,6 +125,25 @@ check(popupScript && popupScript.includes('getSiteProxyProfiles'), 'popup uses g
 check(optionsScript && optionsScript.includes('updateSiteProxyRule'), 'options uses updateSiteProxyRule');
 check(optionsScript && optionsScript.includes('addSiteProxyRule'), 'options uses addSiteProxyRule');
 
+// P1-ZO-10：网络监控页（network-inspect 端口渲染 tabInfo；-monitorWebRequests 开关）
+const networkScript = checkPage('popup/network/index.html', 'js/network.js');
+check(networkScript && networkScript.includes('network-inspect'), 'network page connects network-inspect port');
+check(networkScript && networkScript.includes('-monitorWebRequests'), 'network page toggles -monitorWebRequests');
+// P1-ZO-11：临时规则页（getTempRules 渲染与删除）
+const tempRulesScript = checkPage('popup/temp_rules/index.html', 'js/temp_rules.js');
+check(tempRulesScript && tempRulesScript.includes('getTempRules'), 'temp rules page uses getTempRules');
+check(tempRulesScript && tempRulesScript.includes('addTempRule'), 'temp rules page uses addTempRule');
+// 弹窗的 P1-ZO-10/11 入口
+check(popupScript && popupScript.includes('getPageInfo'), 'popup uses getPageInfo');
+check(popupScript && popupScript.includes('popup/network/index.html'), 'popup links to network monitor page');
+// 关闭网络监控时销毁 _requestMonitor（P1-ZO-10）
+const extBundlePath = path.join(DIST, 'js', 'omega_target_chromium_extension.min.js');
+if (fs.existsSync(extBundlePath)) {
+  const extBundle = fs.readFileSync(extBundlePath, 'utf8');
+  check(extBundle.includes('setMonitorWebRequests'), 'chromium bundle exposes setMonitorWebRequests');
+  check(extBundle.includes('_requestMonitor'), 'chromium bundle tracks _requestMonitor for destroy on disable');
+}
+
 const targetBundlePath = path.join(DIST, 'js', 'omega_target.min.js');
 if (!fs.existsSync(targetBundlePath)) {
   problems.push('missing js/omega_target.min.js');

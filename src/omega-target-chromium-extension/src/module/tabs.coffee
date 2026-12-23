@@ -1,9 +1,13 @@
+ActionIndicatorModule = require('../coffee/action_indicator')
+ActionIndicator = ActionIndicatorModule.ActionIndicator
+
 class ChromeTabs
   _defaultAction: null
-  _badgeTab: null
 
-  constructor: (@actionForUrl) ->
+  constructor: (@actionForUrl, indicator) ->
     @_dirtyTabs = {}
+    # P1-X01：所有 badge/title/icon 写入都经单一状态机（外部可注入以便测试）。
+    @indicator = indicator ? new ActionIndicator(chrome.action)
     return
 
   ignoreError: ->
@@ -26,8 +30,7 @@ class ChromeTabs
         @_dirtyTabs[tab.id] = tab.id
         @onUpdated tab.id, {}, tab if tab.active
     title = if @_canSetPopup() then action.title else action.shortTitle
-    chrome.action.setTitle({title: title})
-    @setIcon(action.icon)
+    @indicator.setGlobal({title: title, icon: action.icon})
 
   onUpdated: (tabId, changeInfo, tab) ->
     if @_dirtyTabs.hasOwnProperty(tab.id)
@@ -37,69 +40,53 @@ class ChromeTabs
     @processTab(tab, changeInfo)
 
   processTab: (tab, changeInfo) ->
-    if @_badgeTab
-      for own id of @_badgeTab
-        try chrome.action.setBadgeText?(text: '', tabId: id)
-        @_badgeTab = null
+    # 新页面开始处理时退出检查态（沿用旧行为：清除先前检查标记的 tab）。
+    @indicator.clearAllInspect()
+    @indicator.setTab(tab.id, {
+      url: if tab.url? then tab.url else null
+      # 新导航/刷新开始：作废旧注入回执，等新文档的 geoSpoofInjected 再转绿。
+      reset: changeInfo?.status == "loading"
+    })
 
     if not tab.url? or tab.url.indexOf("chrome") == 0
       if @_defaultAction
-        chrome.action.setTitle({
+        @indicator.setTabAction(tab.id, {
           title: @_defaultAction.title
-          tabId: tab.id
+          icon: undefined
+          badgeText: ''
         })
-        @clearIcon tab.id
       return
     @actionForUrl(tab.url).then((action) =>
       if not action
-        @clearIcon tab.id
-        chrome.action.setBadgeText?(text: '', tabId: tab.id)
+        @indicator.clearTabAction(tab.id)
         return
-      @setIcon(action.icon, tab.id)
       title = if @_canSetPopup() then action.title else action.shortTitle
-      if action.badgeText
-        chrome.action.setBadgeText?(
-          text: action.badgeText,
-          tabId: tab.id
-        )
-      return chrome.action.setTitle({title: title, tabId: tab.id})
+      @indicator.setTabAction(tab.id, {
+        icon: action.icon
+        title: title
+        badgeText: action.badgeText ? ''
+      })
+      return
     ).catch((e) ->
       console.log('error:', e)
     )
 
+  # 兼容入口：检查态（# 文本 + 结果色 + 检查标题）写入协调器。
   setTabBadge: (tab, badge) ->
-    @_badgeTab ?= {}
-    @_badgeTab[tab.id] = true
-    chrome.action.setBadgeText?(text: badge.text, tabId: tab.id)
-    chrome.action.setBadgeBackgroundColor?(
-      color: badge.color
-      tabId: tab.id
-    )
+    @indicator.setInspect(tab.id, badge)
 
   setIcon: (icon, tabId) ->
     return unless icon?
-    params = {
-      imageData: icon
-    }
-    params.tabId = tabId if tabId?
-    @_chromeSetIcon(params)
+    if tabId?
+      @indicator.setTabAction(tabId, {icon: icon})
+    else
+      @indicator.setGlobal({icon: icon})
 
   _canSetPopup: ->
     chrome.action.setPopup?
 
-  _chromeSetIcon: (params) ->
-    try
-      chrome.action.setIcon?(params, @ignoreError)
-    catch _
-      # Some legacy Chrome versions will panic if there are other icon sizes.
-      params.imageData = {19: params.imageData[19], 38: params.imageData[38]}
-      chrome.action.setIcon?(params, @ignoreError)
-
   clearIcon: (tabId) ->
     return unless @_defaultAction?.icon?
-    @_chromeSetIcon({
-      imageData: @_defaultAction.icon
-      tabId: tabId
-    }, @ignoreError)
+    @indicator.setTabAction(tabId, {icon: @_defaultAction.icon})
 
 module.exports = ChromeTabs

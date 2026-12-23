@@ -7,6 +7,8 @@ module.exports =
   ExternalApi: require('./external_api')
   WebRequestMonitor: require('./web_request_monitor')
   Inspect: require('./inspect')
+  ActionIndicator: require('../coffee/action_indicator').ActionIndicator
+  actionIndicator: require('../coffee/action_indicator')
   Url: require('url')
   proxy: require('./proxy')
 

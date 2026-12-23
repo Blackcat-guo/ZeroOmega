@@ -91,6 +91,11 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     // ---------- 8. UI ----------
     copyFile(path.join(ROOT,'ui/popup.html'), path.join(DIST,'popup/index.html'));
     copyFile(path.join(ROOT,'ui/popup.js'), path.join(DIST,'popup/js/popup.js'));
+    // P1-ZO-10 / P1-ZO-11：右键菜单打开的独立页面（路径与 background_preload 菜单 URL 对齐）
+    copyFile(path.join(ROOT,'ui/network.html'), path.join(DIST,'popup/network/index.html'));
+    copyFile(path.join(ROOT,'ui/network.js'), path.join(DIST,'popup/network/js/network.js'));
+    copyFile(path.join(ROOT,'ui/temp_rules.html'), path.join(DIST,'popup/temp_rules/index.html'));
+    copyFile(path.join(ROOT,'ui/temp_rules.js'), path.join(DIST,'popup/temp_rules/js/temp_rules.js'));
     copyFile(path.join(ROOT,'ui/options.html'), path.join(DIST,'options.html'));
     copyFile(path.join(ROOT,'ui/options.js'), path.join(DIST,'options.js'));
     copyFile(path.join(ROOT,'ui/geospoof-content.js'), path.join(DIST,'geospoof-content.js'));

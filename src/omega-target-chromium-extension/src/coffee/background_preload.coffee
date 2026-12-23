@@ -4,6 +4,52 @@ if not globalThis.window
 window.UglifyJS_NoUnsafeEval = true
 globalThis.startupCheck = undefined
 
+# P1-ZO-12：检查菜单（inspectFrame / inspectLink / inspectElement）在 Service Worker
+# 启动时与动作菜单一起重建，默认显示（-showInspectMenu 默认 true）；Options 就绪后
+# 由 Inspect.enable()/disable() 通过这里的全局控制面校正可见性，避免 duplicate id。
+INSPECT_MENU_IDS = ['inspectFrame', 'inspectLink', 'inspectElement']
+inspectMenusShown = false
+inspectMenuSpecs = ->
+  webResource = [
+    "http://*/*"
+    "https://*/*"
+    "ftp://*/*"
+  ]
+  [
+    {
+      id: 'inspectFrame'
+      title: chrome.i18n.getMessage('contextMenu_inspectFrame')
+      contexts: ['frame']
+      documentUrlPatterns: webResource
+    }
+    {
+      id: 'inspectLink'
+      title: chrome.i18n.getMessage('contextMenu_inspectLink')
+      contexts: ['link']
+      targetUrlPatterns: webResource
+    }
+    {
+      id: 'inspectElement'
+      title: chrome.i18n.getMessage('contextMenu_inspectElement')
+      contexts: ['image', 'video', 'audio']
+      targetUrlPatterns: webResource
+    }
+  ]
+
+showInspectMenus = ->
+  return if inspectMenusShown
+  for spec in inspectMenuSpecs()
+    chrome.contextMenus.create(spec)
+  inspectMenusShown = true
+  return
+
+hideInspectMenus = ->
+  return unless inspectMenusShown
+  for id in INSPECT_MENU_IDS
+    try chrome.contextMenus.remove(id)
+  inspectMenusShown = false
+  return
+
 initContextMenu = ->
   return unless chrome.contextMenus
   chrome.contextMenus.removeAll()
@@ -41,6 +87,15 @@ initContextMenu = ->
       title: chrome.i18n.getMessage('popup_showOptions')
       contexts: ["action"]
     })
+
+  # P1-ZO-12：三个检查菜单随 SW 启动创建（同一 removeAll 之后，无重复 id）。
+  showInspectMenus()
+  globalThis.zeroInspectMenuControl =
+    created: true
+    shown: -> inspectMenusShown
+    setVisible: (visible) ->
+      if visible then showInspectMenus() else hideInspectMenus()
+      return
 
 initContextMenu()
 

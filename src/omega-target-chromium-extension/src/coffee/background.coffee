@@ -246,6 +246,10 @@ zeroBackground = (zeroStorage, opts) ->
   options = new OmegaTargetCurrent.Options(storage, state, Log, sync,
     proxyImpl)
 
+  # P1-X01：单一 badge/title/icon 状态机协调器（唯一 chrome.action 写入方）。
+  indicator = new OmegaTargetCurrent.ActionIndicator(chrome.action)
+  options._indicator = indicator
+
   options._actionForUrl = actionForUrl
 
   options.initWithOptions(null, startupCheck)
@@ -305,8 +309,14 @@ zeroBackground = (zeroStorage, opts) ->
                 })
               )
           )
-  tabs = new OmegaTargetCurrent.ChromeTabs(actionForUrl)
+  tabs = new OmegaTargetCurrent.ChromeTabs(actionForUrl, indicator)
   tabs.watch()
+  try
+    indicator.hydrate()
+  catch e
+    Log.error('indicator hydrate ==>', e)
+  chrome.tabs.onRemoved?.addListener (tabId) ->
+    indicator.removeTab(tabId)
 
   options._inspect = new OmegaTargetCurrent.Inspect (url, tab) ->
     if url == tab.url
@@ -328,11 +338,14 @@ zeroBackground = (zeroStorage, opts) ->
       title = chrome.i18n.getMessage(
         'browserAction_titleInspect', urlDisp) + '\n'
       title += action.title
-      chrome.action.setTitle(title: title, tabId: tab.id)
-      tabs.setTabBadge(tab, {
+      # 检查态（# 文本 + 结果色 + 检查标题）经协调器写入同一状态源。
+      indicator.setTab(tab.id, {url: tab.url})
+      indicator.setInspect(tab.id, {
         text: '#'
         color: action.resultColor
+        title: title
       })
+      return
 
   options.setProxyNotControllable(null)
   timeout = null
@@ -505,8 +518,44 @@ zeroBackground = (zeroStorage, opts) ->
       return unless changes and changes['signalSpoof']
       applyAcceptLanguage(changes['signalSpoof'])
 
+  # P1-X01：GeoSpoof 配置从选项页 / 导入 / 其它标签页改动时同步到协调器，
+  # 由它统一决定 badge 背景色与 title 状态行（总关时不接管颜色）。
+  options.ready.then ->
+    applyGeoConfig = ->
+      cfg = null
+      try
+        cfg = if options.getGeoSpoofConfig? then options.getGeoSpoofConfig() else null
+      catch e
+        cfg = null
+      indicator.setGeoConfig(cfg)
+    applyGeoConfig()
+    options.watch (changes) ->
+      return unless changes
+      return unless Object::hasOwnProperty.call(changes, 'geoSpoof')
+      applyGeoConfig()
+
   chrome.runtime.onMessage.addListener (request, sender, respond) ->
     return unless request and request.method
+    # P1-GEO-10 / P1-X01：跨源 iframe 的内容脚本经后台取顶层 URL 做作用域判定。
+    # sender.tab.url 始终是顶层文档 URL（内容脚本 all_frames 注入到子帧）。
+    if request.method == 'geoSpoofTopUrl'
+      url = if sender?.tab?.url then sender.tab.url else null
+      try respond(result: {url: url})
+      return
+    # P1-X01：内容脚本注入成功回执（每 frame 一次，按 tabId 去重由协调器负责）。
+    if request.method == 'geoSpoofInjected'
+      tabId = sender?.tab?.id
+      if tabId?
+        try
+          indicator.markInjected(tabId, {
+            label: request.label
+            siteLocationId: request.siteLocationId
+          })
+        catch e
+          Log.error('geoSpoofInjected ==>', e)
+      return if request.noReply
+      try respond(result: true)
+      return
     if request.method == 'setAcceptLanguage'
       options.ready.then(-> setAcceptLanguage(request.args?[0])).then(->
         respond(result: true)

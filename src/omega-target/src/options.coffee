@@ -29,6 +29,250 @@ PROFILETEMPPACKEY = '__tempZeroRuleListPac'
 SITE_PROXY_KEYS = ['siteProxyRules', 'siteProxyEnabled', 'siteProxySubresourceEnabled']
 transformValueKeys = ['lastUpdate', 'ruleList', 'pacScript', 'sha256']
 
+# 自动切换规则支持的条件类型，顺序与 UI 的条件下拉一致。
+# 恒真/恒假（TrueCondition/FalseCondition）不看匹配模式，其余类型必须给模式。
+SWITCH_CONDITION_TYPES = ['HostWildcardCondition', 'UrlWildcardCondition',
+  'HostRegexCondition', 'UrlRegexCondition', 'KeywordCondition', 'BypassCondition',
+  'IpCondition', 'HostLevelsCondition', 'WeekdayCondition', 'TimeCondition',
+  'TrueCondition', 'FalseCondition']
+SWITCH_EMPTY_PATTERN_TYPES = ['TrueCondition', 'FalseCondition']
+# 支持 `|` 多模式的条件类型；录入时按 `|` 拆分并去掉各项首尾空白。
+SWITCH_MULTI_PATTERN_TYPES = ['HostWildcardCondition', 'UrlWildcardCondition']
+
+# 固定代理端点允许的协议（ftp 不是合法的代理端点协议）。
+FIXED_PROXY_SCHEMES = ['http', 'https', 'socks4', 'socks5']
+# 按协议分设的代理分支：协议 → FixedProfile 字段名。
+PER_PROTOCOL_PROPS =
+  http: 'proxyForHttp'
+  https: 'proxyForHttps'
+  ftp: 'proxyForFtp'
+# FixedProfile.auth 的合法键：各代理分支名 + all 兜底（见 ProxyAuth.setProxies）。
+AUTH_PROPS = ['fallbackProxy', 'proxyForHttp', 'proxyForHttps', 'proxyForFtp', 'all']
+AUTH_ALIASES =
+  http: 'proxyForHttp'
+  https: 'proxyForHttps'
+  ftp: 'proxyForFtp'
+PROFILE_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
+# 可以导入/导出的 profile 类型（内置的 direct/system 不在此列）。
+IMPORTABLE_PROFILE_TYPES = ['FixedProfile', 'PacProfile', 'SwitchProfile',
+  'VirtualProfile', 'RuleListProfile']
+# 导出时剔除的运行时字段；RuleListProfile 的 pacScript 由 ruleList 生成，也一并剔除。
+EXPORT_INTERNAL_KEYS = ['revision', 'lastUpdate', 'sha256', 'isTempPacProfile', 'builtin']
+
+# GeoSpoof 校验上限与收藏上限（GEO §5.3 / §6.3）。
+MAX_SITE_LOCATIONS = 50
+MAX_PATTERNS_PER_SITE_LOCATION = 10
+MAX_FAVORITES = 50
+GEO_MAX_PATTERN_LENGTH = 2048
+GEO_MAX_HOST_LENGTH = 253
+GEO_MAX_LABEL_LENGTH = 63
+# 通用设置导出/导入的 '-' 前缀选项键（与 default_options.coffee 对齐）。
+GENERAL_OPTION_KEYS = ['-enableQuickSwitch', '-refreshOnProfileChange',
+  '-startupProfileName', '-quickSwitchProfiles', '-revertProxyChanges',
+  '-confirmDeletion', '-showInspectMenu', '-addConditionsToBottom',
+  '-showResultProfileOnActionBadgeText', '-showExternalProfile',
+  '-downloadInterval', '-customCss', '-monitorWebRequests']
+BOOLEAN_OPTION_KEYS = ['-enableQuickSwitch', '-refreshOnProfileChange',
+  '-revertProxyChanges', '-confirmDeletion', '-showInspectMenu',
+  '-addConditionsToBottom', '-showResultProfileOnActionBadgeText',
+  '-showExternalProfile', '-monitorWebRequests']
+# exportAll 在缺失时补上的默认值（与 default_options.coffee 对齐）。
+GENERAL_OPTION_DEFAULTS =
+  '-enableQuickSwitch': false
+  '-refreshOnProfileChange': true
+  '-startupProfileName': ''
+  '-quickSwitchProfiles': []
+  '-revertProxyChanges': true
+  '-confirmDeletion': true
+  '-showInspectMenu': true
+  '-addConditionsToBottom': false
+  '-showResultProfileOnActionBadgeText': false
+  '-showExternalProfile': true
+  '-downloadInterval': 1440
+  '-customCss': ''
+  '-monitorWebRequests': true
+
+makeCodedError = (code, message) ->
+  err = new Error(message)
+  err.code = code
+  err
+
+geoPatternFail = (message, code = 'INVALID_PATTERN') ->
+  {ok: false, code: code, message: message}
+
+###*
+# 规范化并校验一条 GeoSpoof 匹配模式（GEO §3.2 / §3.5.6）。
+# 语法：[scheme://]（scheme ∈ http|https|*）[*.|=]host[:port][/path]。
+# host 支持 IDN（NFC + 小写 + punycode）；通配符只能是最左侧的 `*.` 标签。
+# @param {String} raw 原始模式。
+# @param {Boolean} allowPath 是否允许 `/path`。
+# @param {Boolean} allowBareStar 是否允许裸 `*` 主机。
+# @returns {{ok: Boolean, pattern: String, code: String, message: String}}
+###
+normalizeGeoPattern = (raw, allowPath, allowBareStar) ->
+  return geoPatternFail('匹配模式不能为空') unless typeof raw == 'string'
+  text = raw.trim()
+  return geoPatternFail('匹配模式不能为空') unless text
+  if text.length > GEO_MAX_PATTERN_LENGTH
+    return geoPatternFail("匹配模式过长（最多 #{GEO_MAX_PATTERN_LENGTH} 个字符）")
+  if /[\s\u0000-\u001f]/.test(text)
+    return geoPatternFail('匹配模式不能包含空白或控制字符')
+  if /[?#]/.test(text)
+    return geoPatternFail('匹配模式不支持查询参数（?）或片段（#）')
+  if /[\^$()\[\]{}|\\]/.test(text)
+    return geoPatternFail('匹配模式不支持正则表达式语法')
+  scheme = ''
+  rest = text
+  schemeMatch = /^(\*|https?):\/\//i.exec(text)
+  if schemeMatch
+    scheme = schemeMatch[1].toLowerCase()
+    rest = text.slice(schemeMatch[0].length)
+  else if text.indexOf('://') >= 0
+    return geoPatternFail('仅支持 http、https 或 * 协议')
+  path = ''
+  slash = rest.indexOf('/')
+  if slash >= 0
+    return geoPatternFail('每站点位置的匹配模式不支持路径') unless allowPath
+    path = rest.slice(slash)
+    rest = rest.slice(0, slash)
+  hostPort = rest
+  return geoPatternFail('缺少主机名') unless hostPort
+  port = ''
+  colon = hostPort.lastIndexOf(':')
+  if colon >= 0
+    return geoPatternFail('不支持 IPv6 地址') if hostPort.indexOf(':') != colon
+    portStr = hostPort.slice(colon + 1)
+    hostPort = hostPort.slice(0, colon)
+    return geoPatternFail('端口需为 1 ~ 65535 的整数') unless /^[0-9]{1,5}$/.test(portStr)
+    portNum = parseInt(portStr, 10)
+    return geoPatternFail('端口需为 1 ~ 65535 的整数') unless portNum >= 1 and portNum <= 65535
+    port = ':' + portNum
+  return geoPatternFail('缺少主机名') unless hostPort
+  if hostPort.indexOf('[') >= 0 or hostPort.indexOf(']') >= 0
+    return geoPatternFail('不支持 IPv6 地址')
+  host = hostPort.normalize('NFC').toLowerCase().replace(/\.$/, '')
+  return geoPatternFail('缺少主机名') unless host
+  prefix = if scheme then scheme + '://' else ''
+  if host == '*'
+    return geoPatternFail('每站点位置的匹配模式不支持裸 * 通配') unless allowBareStar
+    return {ok: true, pattern: prefix + '*' + port + path}
+  wildcard = ''
+  if host.indexOf('*') >= 0
+    if host.slice(0, 2) == '*.'
+      wildcard = '*.'
+      host = host.slice(2)
+    else
+      return geoPatternFail('通配符只能作为最左侧的 *. 标签使用')
+    return geoPatternFail('缺少主机名') unless host
+    return geoPatternFail('通配符只能位于最左侧标签') if host.indexOf('*') >= 0
+  else if host.charAt(0) == '='
+    wildcard = '='
+    host = host.slice(1)
+    return geoPatternFail('缺少主机名') unless host
+  return geoPatternFail('通配符只能位于最左侧标签') if host.indexOf('*') >= 0
+  ascii = host
+  if /[^\x00-\x7f]/.test(host)
+    try
+      ascii = new URL('http://' + host + '/').hostname
+    catch e
+      return geoPatternFail('域名格式不正确：' + host)
+    ascii = ascii.replace(/\.$/, '')
+  return geoPatternFail('域名格式不正确：' + host) unless ascii
+  if ascii.length > GEO_MAX_HOST_LENGTH
+    return geoPatternFail("域名过长（最多 #{GEO_MAX_HOST_LENGTH} 个字符）")
+  for label in ascii.split('.')
+    return geoPatternFail('域名标签不能为空') unless label.length > 0
+    if label.length > GEO_MAX_LABEL_LENGTH
+      return geoPatternFail("域名标签过长（最多 #{GEO_MAX_LABEL_LENGTH} 个字符）")
+    unless /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
+      return geoPatternFail('域名格式不正确：' + host)
+  {ok: true, pattern: prefix + wildcard + ascii + port + path}
+
+###*
+# 生成下一个收藏 id（Date.now() 的数字串；同毫秒内递增避免碰撞）。
+###
+nextFavoriteId = (seen) ->
+  n = Date.now()
+  n++ while seen[String(n)]
+  String(n)
+
+###*
+# 把一条原始数据规范化为收藏条目（GEO §6.3.1）。
+# label 非空覆盖显示名；为 null/空白时回退 city。
+# @returns {{favorite: {}}|{error: Error}}
+###
+normalizeFavorite = (raw) ->
+  unless raw and typeof raw == 'object' and not Array.isArray(raw)
+    return {error: makeCodedError('INVALID_LOCATION', '收藏条目应为对象')}
+  latRaw = if raw.latitude? then raw.latitude else raw.lat
+  lngRaw = if raw.longitude? then raw.longitude else raw.lng
+  lat = Number(latRaw)
+  lng = Number(lngRaw)
+  unless latRaw? and latRaw isnt '' and isFinite(lat) and lat >= -90 and lat <= 90
+    return {error: makeCodedError('INVALID_LOCATION', '收藏纬度需在 -90 ~ 90 之间')}
+  unless lngRaw? and lngRaw isnt '' and isFinite(lng) and lng >= -180 and lng <= 180
+    return {error: makeCodedError('INVALID_LOCATION', '收藏经度需在 -180 ~ 180 之间')}
+  str = (v) ->
+    if typeof v == 'string' then v.trim() else if v? then String(v).trim() else ''
+  city = str(raw.city)
+  country = str(raw.country)
+  displayName = str(raw.displayName)
+  if not displayName
+    displayName = [city, country].filter((s) -> s).join(', ')
+  if not displayName
+    displayName = lat.toFixed(4) + ', ' + lng.toFixed(4)
+  label = str(raw.label)
+  label = null unless label
+  id = str(raw.id)
+  favorite =
+    id: id
+    latitude: lat
+    longitude: lng
+    city: city
+    country: country
+    displayName: displayName
+    label: label
+  {favorite: favorite}
+
+###*
+# 宽松读取已存储的收藏列表：跳过非法条目、补全 id（只读路径）。
+###
+normalizeFavorites = (list) ->
+  return [] unless Array.isArray(list)
+  out = []
+  seen = {}
+  for raw, i in list
+    result = normalizeFavorite(raw)
+    continue if result.error
+    fav = result.favorite
+    fav.id = 'fav-' + i unless fav.id
+    if seen[fav.id]
+      fav.id = fav.id + '-' + i
+    seen[fav.id] = true
+    out.push fav
+  out
+
+###*
+# 严格校验待写入的收藏列表（保存/导入路径）。
+# @returns {{favorites: Array}|{error: Error}}
+###
+normalizeFavoritesStrict = (list) ->
+  unless Array.isArray(list)
+    return {error: makeCodedError('INVALID_LOCATION', '收藏列表应为数组')}
+  if list.length > MAX_FAVORITES
+    return {error: makeCodedError('AT_CAPACITY', "最多收藏 #{MAX_FAVORITES} 个地点")}
+  out = []
+  seen = {}
+  for raw in list
+    result = normalizeFavorite(raw)
+    return {error: result.error} if result.error
+    fav = result.favorite
+    if not fav.id or seen[fav.id]
+      fav.id = nextFavoriteId(seen)
+    seen[fav.id] = true
+    out.push fav
+  {favorites: out}
+
 generateProfileTempPac = (profile) ->
   tempProfile = OmegaPac.Profiles.create(PROFILETEMPPACKEY, profile.profileType)
   tempProfile.defaultProfileName = profile.defaultProfileName
@@ -856,11 +1100,41 @@ class Options
     quickSwitch = @_options['-quickSwitchProfiles']
     # Change fromName to toName in Quick Switch, but only if it does not contain
     # toName already. Otherwise it may cause duplicates.
-    if quickSwitch.indexOf(toName) < 0
+    if Array.isArray(quickSwitch) and quickSwitch.indexOf(toName) < 0
+      replaced = false
       for i in [0...quickSwitch.length]
         if quickSwitch[i] == fromName
           quickSwitch[i] = toName
-          changes['-quickSwitchProfiles'] = quickSwitch
+          replaced = true
+      changes['-quickSwitchProfiles'] = quickSwitch.slice() if replaced
+
+    # 站点代理白名单规则同样引用 profile 名，一并改写（不改写原规则对象）。
+    siteRules = @_options['siteProxyRules']
+    if Array.isArray(siteRules)
+      changedRules = false
+      newRules = for rule in siteRules
+        if rule?.profileName == fromName
+          changedRules = true
+          Object.assign({}, rule, {profileName: toName})
+        else
+          rule
+      changes['siteProxyRules'] = newRules if changedRules
+
+    # 临时规则只存在于内存，但也持有 profile 引用，改名后同步更新索引。
+    if Array.isArray(@_tempProfile?.rules)
+      tempChanged = false
+      for rule in @_tempProfile.rules
+        if rule?.profileName == fromName
+          rule.profileName = toName
+          tempChanged = true
+      if tempChanged
+        OmegaPac.Profiles.updateRevision(@_tempProfile)
+        byProfile = {}
+        for rule in @_tempProfile.rules
+          continue unless rule?.profileName
+          key = OmegaPac.Profiles.nameAsKey(rule.profileName)
+          (byProfile[key] ?= []).push(rule)
+        @_tempProfileRulesByProfile = byProfile
 
     return changes
 
@@ -896,11 +1170,19 @@ class Options
   ###
   renameProfile: (fromName, toName) ->
     @log.method('Options#renameProfile', this, arguments)
-    if OmegaPac.Profiles.byName(toName, @_options)
-      return Promise.reject new Error("Target name #{name} already taken!")
+    fromKey = OmegaPac.Profiles.nameAsKey(fromName)
+    if OmegaPac.Profiles.builtinProfiles[fromKey]
+      return Promise.reject new Error("Built-in profile #{fromName} cannot be renamed!")
     profile = OmegaPac.Profiles.byName(fromName, @_options)
     if not profile
       return Promise.reject new ProfileNotExistError(fromName)
+    toName = String(toName ? '').trim()
+    if not toName.length
+      return Promise.reject new Error('New profile name cannot be empty!')
+    if toName == fromName
+      return Promise.resolve(@_options)
+    if OmegaPac.Profiles.byName(toName, @_options)
+      return Promise.reject new Error("Target name #{toName} already taken!")
 
     profile.name = toName
     changes = {}
@@ -910,7 +1192,6 @@ class Options
     for own key, value of changes
       @_options[key] = value
 
-    fromKey = OmegaPac.Profiles.nameAsKey(fromName)
     changes[fromKey] = undefined
     delete @_options[fromKey]
 
@@ -1035,8 +1316,19 @@ class Options
         name: profile.name
         profileType: profile.profileType
         builtin: !!OmegaPac.Profiles.builtinProfiles[key]
+        color: if typeof profile.color == 'string' then profile.color else ''
         proxy: null
+        proxyForHttp: null
+        proxyForHttps: null
+        proxyForFtp: null
+        auth: null
+        defaultProfileName: null
         bypass: []
+      copyEndpoint = (endpoint) ->
+        return null unless endpoint?
+        scheme: endpoint.scheme
+        host: endpoint.host
+        port: endpoint.port
       if profile.profileType == 'FixedProfile'
         endpoint = profile.fallbackProxy or profile.proxyForHttps or
           profile.proxyForHttp or profile.proxyForFtp
@@ -1045,8 +1337,22 @@ class Options
             scheme: endpoint.scheme
             host: endpoint.host
             port: endpoint.port
+        # 按协议分设的分支与凭据原样回传，供编辑表单回显。
+        entry.proxyForHttp = copyEndpoint(profile.proxyForHttp)
+        entry.proxyForHttps = copyEndpoint(profile.proxyForHttps)
+        entry.proxyForFtp = copyEndpoint(profile.proxyForFtp)
+        if profile.auth? and typeof profile.auth == 'object'
+          auth = {}
+          for prop in AUTH_PROPS
+            if profile.auth[prop]?
+              auth[prop] =
+                username: profile.auth[prop].username ? ''
+                password: profile.auth[prop].password ? ''
+          entry.auth = auth if Object.keys(auth).length > 0
         entry.bypass = for condition in (profile.bypassList ? [])
           condition.pattern
+      else if profile.profileType in ['SwitchProfile', 'VirtualProfile']
+        entry.defaultProfileName = profile.defaultProfileName ? ''
       profiles.push entry
     profiles.sort (a, b) ->
       return -1 if a.builtin and not b.builtin
@@ -1090,8 +1396,9 @@ class Options
   # Return the GeoSpoof configuration.
   ###
   getGeoSpoofConfig: ->
-    cfg = @_options['geoSpoof']
-    cfg = {} unless cfg and typeof cfg == 'object'
+    raw = @_options['geoSpoof']
+    hasStored = raw? and typeof raw == 'object' and not Array.isArray(raw)
+    cfg = if hasStored then raw else {}
     num = (v, d) ->
       n = Number(v)
       if isFinite(n) then n else d
@@ -1110,7 +1417,7 @@ class Options
         sites.push site if site.patterns.length
     scopeMode = if cfg.scopeMode in ['allowlist', 'denylist'] then cfg.scopeMode else 'all'
     scopeList = if Array.isArray(cfg.scopeList) then (String(x).trim() for x in cfg.scopeList when String(x).trim()) else []
-    {
+    result =
       enabled: cfg.enabled is true
       lat: num(cfg.lat, 0)
       lng: num(cfg.lng, 0)
@@ -1119,52 +1426,90 @@ class Options
       scopeMode: scopeMode
       scopeList: scopeList
       siteLocations: sites
-    }
+    # 旧数据没有 revision / favorites：视为 0 / []；从未保存过时保持原 8 字段结构。
+    if hasStored
+      result.revision = num(cfg.revision, 0)
+      result.favorites = normalizeFavorites(cfg.favorites)
+    result
 
   ###*
   # Save GeoSpoof configuration with range validation.
   ###
   setGeoSpoofConfig: (cfg) ->
     @log.method('Options#setGeoSpoofConfig', this, arguments)
-    cfg ?= {}
+    cfg = {} unless cfg and typeof cfg == 'object'
     prev = @getGeoSpoofConfig()
+    prevRevision = prev.revision ? 0
+    incomingRevision = if cfg.revision? and isFinite(Number(cfg.revision)) then Number(cfg.revision) else 0
+    if cfg.revision? and isFinite(Number(cfg.revision)) and incomingRevision < prevRevision
+      return Promise.reject(makeCodedError('STALE_REVISION',
+        '位置伪装配置已被其他页面更新，请刷新后重试'))
     num = (v, d) -> if v? then Number(v) else d
     lat = num(cfg.lat, prev.lat)
     lng = num(cfg.lng, prev.lng)
     accuracy = num(cfg.accuracy, prev.accuracy)
     tzOffset = num(cfg.tzOffset, prev.tzOffset)
-    return Promise.reject(new Error('纬度需在 -90 ~ 90 之间')) unless isFinite(lat) and lat >= -90 and lat <= 90
-    return Promise.reject(new Error('经度需在 -180 ~ 180 之间')) unless isFinite(lng) and lng >= -180 and lng <= 180
-    return Promise.reject(new Error('精度需为非负数')) unless isFinite(accuracy) and accuracy >= 0
-    return Promise.reject(new Error('时区偏移需在 -12 ~ 14 之间')) unless isFinite(tzOffset) and tzOffset >= -12 and tzOffset <= 14
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '纬度需在 -90 ~ 90 之间')) unless isFinite(lat) and lat >= -90 and lat <= 90
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '经度需在 -180 ~ 180 之间')) unless isFinite(lng) and lng >= -180 and lng <= 180
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '精度需为非负数')) unless isFinite(accuracy) and accuracy >= 0
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '时区偏移需在 -12 ~ 14 之间')) unless isFinite(tzOffset) and tzOffset >= -12 and tzOffset <= 14
     scopeMode = if cfg.scopeMode? then String(cfg.scopeMode) else prev.scopeMode
-    return Promise.reject(new Error('作用范围只能是 all / allowlist / denylist')) unless scopeMode in ['all', 'allowlist', 'denylist']
-    scopeList = if cfg.scopeList? and Array.isArray(cfg.scopeList)
-      (String(x).trim() for x in cfg.scopeList when String(x).trim())
-    else
-      prev.scopeList
+    return Promise.reject(makeCodedError('INVALID_PATTERN', '作用范围只能是 all / allowlist / denylist')) unless scopeMode in ['all', 'allowlist', 'denylist']
+    scopeList = prev.scopeList
+    if cfg.scopeList?
+      unless Array.isArray(cfg.scopeList)
+        return Promise.reject(makeCodedError('INVALID_PATTERN', '作用范围名单应为数组'))
+      scopeList = []
+      for raw in cfg.scopeList
+        res = normalizeGeoPattern(raw, true, true)
+        return Promise.reject(makeCodedError(res.code, res.message)) unless res.ok
+        scopeList.push res.pattern
+    favorites = prev.favorites ? []
+    if cfg.favorites?
+      checked = normalizeFavoritesStrict(cfg.favorites)
+      return Promise.reject(checked.error) if checked.error
+      favorites = checked.favorites
     rawSites = if cfg.siteLocations? then cfg.siteLocations else prev.siteLocations
+    unless Array.isArray(rawSites)
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置列表应为数组'))
+    if rawSites.length > MAX_SITE_LOCATIONS
+      return Promise.reject(makeCodedError('AT_CAPACITY', "每站点位置最多 #{MAX_SITE_LOCATIONS} 个"))
     siteLocations = []
-    if Array.isArray(rawSites)
-      for loc, i in rawSites
-        continue unless loc and typeof loc == 'object' and Array.isArray(loc.patterns)
-        slat = Number(loc.lat)
-        slng = Number(loc.lng)
-        sacc = if loc.accuracy? then Number(loc.accuracy) else 10
-        stz = if loc.tzOffset? then Number(loc.tzOffset) else 0
-        return Promise.reject(new Error('每站点位置纬度需在 -90 ~ 90 之间')) unless isFinite(slat) and slat >= -90 and slat <= 90
-        return Promise.reject(new Error('每站点位置经度需在 -180 ~ 180 之间')) unless isFinite(slng) and slng >= -180 and slng <= 180
-        return Promise.reject(new Error('每站点位置时区偏移需在 -12 ~ 14 之间')) unless isFinite(stz) and stz >= -12 and stz <= 14
-        for p in loc.patterns
-          return Promise.reject(new Error('每站点位置的站点不能为空')) unless String(p).trim()
-        siteLocations.push
-          id: String(loc.id ? ('loc-' + i))
-          patterns: (String(p).trim() for p in loc.patterns when String(p).trim())
-          lat: slat
-          lng: slng
-          accuracy: sacc
-          tzOffset: stz
-          label: if typeof loc.label == 'string' then loc.label else ''
+    usedPatterns = {}
+    for loc, i in rawSites
+      unless loc and typeof loc == 'object' and Array.isArray(loc.patterns)
+        return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置格式不正确'))
+      if loc.patterns.length == 0
+        return Promise.reject(makeCodedError('INVALID_PATTERN', '每站点位置的站点不能为空'))
+      if loc.patterns.length > MAX_PATTERNS_PER_SITE_LOCATION
+        return Promise.reject(makeCodedError('TOO_MANY_PATTERNS',
+          "每个站点位置最多 #{MAX_PATTERNS_PER_SITE_LOCATION} 个站点"))
+      slat = Number(loc.lat)
+      slng = Number(loc.lng)
+      sacc = if loc.accuracy? then Number(loc.accuracy) else 10
+      stz = if loc.tzOffset? then Number(loc.tzOffset) else 0
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置纬度需在 -90 ~ 90 之间')) unless isFinite(slat) and slat >= -90 and slat <= 90
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置经度需在 -180 ~ 180 之间')) unless isFinite(slng) and slng >= -180 and slng <= 180
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置精度需为非负数')) unless isFinite(sacc) and sacc >= 0
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置时区偏移需在 -12 ~ 14 之间')) unless isFinite(stz) and stz >= -12 and stz <= 14
+      patterns = []
+      for p in loc.patterns
+        res = normalizeGeoPattern(p, false, false)
+        return Promise.reject(makeCodedError(res.code, res.message)) unless res.ok
+        key = res.pattern.toLowerCase()
+        if usedPatterns[key]
+          return Promise.reject(makeCodedError('PATTERN_IN_USE',
+            "站点 #{res.pattern} 已被其他每站点位置使用"))
+        usedPatterns[key] = true
+        patterns.push res.pattern
+      siteLocations.push
+        id: String(loc.id ? ('loc-' + i))
+        patterns: patterns
+        lat: slat
+        lng: slng
+        accuracy: sacc
+        tzOffset: stz
+        label: if typeof loc.label == 'string' then loc.label else ''
     value =
       enabled: cfg.enabled is true
       lat: lat
@@ -1174,21 +1519,27 @@ class Options
       scopeMode: scopeMode
       scopeList: scopeList
       siteLocations: siteLocations
+      favorites: favorites
+      revision: Math.max(Date.now(), prevRevision + 1, incomingRevision + 1)
     @_setOptions({'geoSpoof': value}).then => @getGeoSpoofConfig()
 
   ###*
   # Return the signal spoof configuration (locale / worker / WebRTC / anti-FP).
   ###
   getSignalSpoofConfig: ->
-    cfg = @_options['signalSpoof']
-    cfg = {} unless cfg and typeof cfg == 'object'
-    {
+    raw = @_options['signalSpoof']
+    hasStored = raw? and typeof raw == 'object' and not Array.isArray(raw)
+    cfg = if hasStored then raw else {}
+    result =
       localeEnabled: cfg.localeEnabled is true
       locale: if typeof cfg.locale == 'string' then cfg.locale else ''
       workerEnabled: cfg.workerEnabled != false
       webrtcEnabled: cfg.webrtcEnabled is true
       antiFingerprint: cfg.antiFingerprint != false
-    }
+    if hasStored
+      rev = Number(cfg.revision)
+      result.revision = if isFinite(rev) then rev else 0
+    result
 
   ###*
   # One-shot read of both spoof configs, so content scripts need a single
@@ -1205,7 +1556,13 @@ class Options
   ###
   setSignalSpoofConfig: (cfg) ->
     @log.method('Options#setSignalSpoofConfig', this, arguments)
-    cfg ?= {}
+    cfg = {} unless cfg and typeof cfg == 'object'
+    prev = @getSignalSpoofConfig()
+    prevRevision = prev.revision ? 0
+    incomingRevision = if cfg.revision? and isFinite(Number(cfg.revision)) then Number(cfg.revision) else 0
+    if cfg.revision? and isFinite(Number(cfg.revision)) and incomingRevision < prevRevision
+      return Promise.reject(makeCodedError('STALE_REVISION',
+        '信号伪装配置已被其他页面更新，请刷新后重试'))
     locale = if typeof cfg.locale == 'string' then cfg.locale.trim() else ''
     unless locale == ''
       unless /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(locale)
@@ -1216,24 +1573,43 @@ class Options
       workerEnabled: cfg.workerEnabled != false
       webrtcEnabled: cfg.webrtcEnabled is true
       antiFingerprint: cfg.antiFingerprint != false
+      revision: Math.max(Date.now(), prevRevision + 1, incomingRevision + 1)
     @_setOptions({'signalSpoof': value}).then => @getSignalSpoofConfig()
 
   ###*
   # General switch settings shown in the General pane.
   ###
   getGeneralSettings: ->
+    rawQuick = @_options['-quickSwitchProfiles']
+    quickSwitchProfiles = []
+    if Array.isArray(rawQuick)
+      seenQuick = {}
+      for name in rawQuick
+        continue unless name
+        key = OmegaPac.Profiles.nameAsKey(name)
+        continue if seenQuick[key]
+        continue unless OmegaPac.Profiles.byName(name, @_options)
+        seenQuick[key] = true
+        quickSwitchProfiles.push name
     {
       startupProfileName: @_options['-startupProfileName'] ? ''
       refreshOnProfileChange: @_options['-refreshOnProfileChange'] != false
       showResultProfileOnActionBadgeText: @_options['-showResultProfileOnActionBadgeText'] is true
+      quickSwitchProfiles: quickSwitchProfiles
+      revertProxyChanges: @_options['-revertProxyChanges'] != false
+      confirmDeletion: @_options['-confirmDeletion'] != false
+      showExternalProfile: @_options['-showExternalProfile'] != false
+      customCss: if typeof @_options['-customCss'] == 'string' then @_options['-customCss'] else ''
     }
 
   ###*
   # Save general switch settings.
+  # @param {{}} cfg Any subset of the fields returned by getGeneralSettings().
+  # @returns {Promise<{}>} The persisted general settings.
   ###
   setGeneralSettings: (cfg) ->
     @log.method('Options#setGeneralSettings', this, arguments)
-    cfg ?= {}
+    cfg = {} unless cfg and typeof cfg == 'object'
     value = {}
     if cfg.startupProfileName?
       name = String(cfg.startupProfileName)
@@ -1244,8 +1620,348 @@ class Options
       value['-refreshOnProfileChange'] = !!cfg.refreshOnProfileChange
     if cfg.showResultProfileOnActionBadgeText?
       value['-showResultProfileOnActionBadgeText'] = !!cfg.showResultProfileOnActionBadgeText
+    if cfg.quickSwitchProfiles?
+      unless Array.isArray(cfg.quickSwitchProfiles)
+        return Promise.reject(new Error('快速切换列表应为数组'))
+      list = []
+      seen = {}
+      for raw in cfg.quickSwitchProfiles
+        name = if raw? then String(raw).trim() else ''
+        continue unless name
+        key = OmegaPac.Profiles.nameAsKey(name)
+        continue if seen[key]
+        unless OmegaPac.Profiles.byName(name, @_options)
+          return Promise.reject new ProfileNotExistError(name)
+        seen[key] = true
+        list.push name
+      value['-quickSwitchProfiles'] = list
+    if cfg.revertProxyChanges?
+      value['-revertProxyChanges'] = !!cfg.revertProxyChanges
+    if cfg.confirmDeletion?
+      value['-confirmDeletion'] = !!cfg.confirmDeletion
+    if cfg.showExternalProfile?
+      value['-showExternalProfile'] = !!cfg.showExternalProfile
+    if Object::hasOwnProperty.call(cfg, 'customCss')
+      css = cfg.customCss
+      value['-customCss'] = if typeof css == 'string' then css else if css? then String(css) else ''
     return Promise.resolve(@getGeneralSettings()) if Object.keys(value).length == 0
     @_setOptions(value).then => @getGeneralSettings()
+
+  ###*
+  # List saved location favorites (GEO §6.3).
+  # @returns {Array<{}>} Normalized favorites ([] when none).
+  ###
+  getFavorites: ->
+    normalizeFavorites(@_options['geoSpoof']?.favorites)
+
+  # 把收藏列表写回 geoSpoof（保留其余字段），同时推进 revision。
+  _writeFavorites: (favorites) ->
+    raw = @_options['geoSpoof']
+    base = if raw? and typeof raw == 'object' and not Array.isArray(raw) then raw else {}
+    value = Object.assign({}, base)
+    value.favorites = favorites
+    prevRevision = Number(base.revision)
+    prevRevision = 0 unless isFinite(prevRevision)
+    value.revision = Math.max(Date.now(), prevRevision + 1)
+    @_setOptions({'geoSpoof': value}).then(
+      => @getFavorites()
+      (err) ->
+        return Promise.reject(err) if err?.code
+        Promise.reject(makeCodedError('STORAGE_ERROR',
+          '保存收藏失败：' + (err?.message ? String(err))))
+    )
+
+  ###*
+  # Add a favorite or update an existing one (matched by id).
+  # @param {{id?, latitude, longitude, city?, country?, displayName?, label?}} fav
+  # @returns {Promise<Array<{}>>} The updated favorites.
+  ###
+  saveFavorite: (fav) ->
+    @log.method('Options#saveFavorite', this, arguments)
+    checked = normalizeFavorite(fav)
+    return Promise.reject(checked.error) if checked.error
+    current = @getFavorites()
+    entry = checked.favorite
+    index = -1
+    if entry.id
+      for existing, i in current
+        if existing.id == entry.id
+          index = i
+          break
+    if index >= 0
+      entry.id = current[index].id
+      current[index] = entry
+    else
+      if current.length >= MAX_FAVORITES
+        return Promise.reject(makeCodedError('AT_CAPACITY',
+          "最多收藏 #{MAX_FAVORITES} 个地点"))
+      seen = {}
+      for existing in current
+        seen[existing.id] = true
+      entry.id = nextFavoriteId(seen)
+      current.push entry
+    @_writeFavorites(current)
+
+  ###*
+  # Rename a favorite's label; an empty label falls back to its city.
+  # @returns {Promise<Array<{}>>} The updated favorites.
+  ###
+  renameFavorite: (id, label) ->
+    @log.method('Options#renameFavorite', this, arguments)
+    fid = if id? then String(id) else ''
+    current = @getFavorites()
+    found = false
+    for fav in current
+      if fav.id == fid
+        fav.label = if typeof label == 'string' and label.trim() then label.trim() else null
+        found = true
+        break
+    unless found
+      return Promise.reject(makeCodedError('NOT_FOUND', '收藏不存在：' + fid))
+    @_writeFavorites(current)
+
+  ###*
+  # Remove a favorite by id.
+  # @returns {Promise<Array<{}>>} The updated favorites.
+  ###
+  removeFavorite: (id) ->
+    @log.method('Options#removeFavorite', this, arguments)
+    fid = if id? then String(id) else ''
+    current = @getFavorites()
+    kept = (fav for fav in current when fav.id != fid)
+    if kept.length == current.length
+      return Promise.reject(makeCodedError('NOT_FOUND', '收藏不存在：' + fid))
+    @_writeFavorites(kept)
+
+  ###*
+  # Export a complete, JSON-serializable backup of every option (ZO 6.3.1).
+  # Includes all profiles, every '-' option key, site proxy settings and the
+  # GeoSpoof / signal spoof configurations. Synchronous.
+  # @returns {{}} The backup payload.
+  ###
+  exportAll: ->
+    @log.method('Options#exportAll', this, arguments)
+    clone = (value) -> JSON.parse(JSON.stringify(value))
+    result =
+      schemaVersion: @_options.schemaVersion ? 3
+      profiles: []
+    for own key, value of @_options
+      continue unless key.charAt(0) == '+'
+      continue unless value and typeof value == 'object'
+      result.profiles.push clone(value)
+    for own key, value of @_options
+      continue unless key.charAt(0) == '-'
+      continue unless value isnt undefined
+      result[key] = clone(value)
+    for key in GENERAL_OPTION_KEYS
+      unless Object::hasOwnProperty.call(result, key)
+        result[key] = clone(GENERAL_OPTION_DEFAULTS[key])
+    result.siteProxyRules = clone(@_options['siteProxyRules'] ? [])
+    result.siteProxyEnabled = @_options['siteProxyEnabled'] != false
+    result.siteProxySubresourceEnabled = @_options['siteProxySubresourceEnabled'] != false
+    result.geoSpoof = if @_options['geoSpoof']? then clone(@_options['geoSpoof']) else null
+    result.signalSpoof = if @_options['signalSpoof']? then clone(@_options['signalSpoof']) else null
+    result
+
+  # 导入单个 profile：校验、清掉运行时字段、套用类型默认值并写入。
+  _importOneProfile: (raw) ->
+    unless raw and typeof raw == 'object' and not Array.isArray(raw)
+      return Promise.resolve({ok: false, name: '', reason: '代理条目应为对象'})
+    type = raw.profileType
+    name = if typeof raw.name == 'string' then raw.name.trim() else ''
+    unless name
+      return Promise.resolve({ok: false, name: '', reason: '代理名称不能为空'})
+    unless type in IMPORTABLE_PROFILE_TYPES
+      return Promise.resolve({ok: false, name: name, reason: '不支持的代理类型：' + type})
+    if OmegaPac.Profiles.builtinProfiles[OmegaPac.Profiles.nameAsKey(name)]
+      return Promise.resolve({ok: false, name: name, reason: '内置代理不可覆盖：' + name})
+    imported = JSON.parse(JSON.stringify(raw))
+    for key in EXPORT_INTERNAL_KEYS
+      delete imported[key]
+    imported.name = name
+    imported.profileType = type
+    delete imported.pacScript if type == 'RuleListProfile'
+    imported = OmegaPac.Profiles.create(imported)
+    OmegaPac.Profiles.updateRevision(imported)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(name)] = imported
+    @_setOptions(changes).then -> {ok: true, name: name}
+
+  ###*
+  # Import a full backup produced by exportAll() (ZO 6.3.2).
+  # Profiles overwrite same-name custom profiles; built-in profiles are never
+  # touched. Site proxy rules are merged additively by default (duplicates are
+  # skipped); pass `opts.replaceRules = true` to replace the whole list.
+  # @param {String|{}|Array} data Backup JSON text, object, or legacy rule array.
+  # @param {{replaceRules: Boolean}} opts
+  # @returns {Promise<{}>} A report describing what was imported or skipped.
+  ###
+  importAll: (data, opts) ->
+    @log.method('Options#importAll', this, arguments)
+    opts = {} unless opts and typeof opts == 'object'
+    report =
+      ok: false
+      profiles: {imported: 0, skipped: 0}
+      settings: {applied: 0, skipped: 0}
+      rules: {added: 0, skipped: 0}
+      geoSpoof: {applied: false, error: null}
+      signalSpoof: {applied: false, error: null}
+      skipped: []
+    parsed = data
+    if typeof data == 'string'
+      try
+        parsed = JSON.parse(data)
+      catch e
+        report.skipped.push {kind: 'payload', name: '', reason: 'JSON 解析失败：' + e.message}
+        return Promise.resolve(report)
+    if Array.isArray(parsed)
+      parsed = {siteProxyRules: parsed}
+    unless parsed and typeof parsed == 'object'
+      report.skipped.push {kind: 'payload', name: '', reason: '导入内容应为对象或数组'}
+      return Promise.resolve(report)
+    report.ok = true
+    chain = Promise.resolve()
+    rawProfiles = if Array.isArray(parsed.profiles) then parsed.profiles else []
+    for raw in rawProfiles
+      do (raw) =>
+        chain = chain.then =>
+          @_importOneProfile(raw).then (outcome) =>
+            if outcome.ok
+              report.profiles.imported++
+            else
+              report.profiles.skipped++
+              report.skipped.push {kind: 'profile', name: outcome.name, reason: outcome.reason}
+    chain = chain.then =>
+      settings = {}
+      for key in BOOLEAN_OPTION_KEYS
+        continue unless Object::hasOwnProperty.call(parsed, key)
+        if typeof parsed[key] == 'boolean'
+          settings[key] = parsed[key]
+          report.settings.applied++
+        else
+          report.settings.skipped++
+          report.skipped.push {kind: 'setting', name: key, reason: '应为布尔值'}
+      if Object::hasOwnProperty.call(parsed, '-startupProfileName')
+        startup = parsed['-startupProfileName']
+        if typeof startup == 'string' and (startup == '' or OmegaPac.Profiles.byName(startup, @_options))
+          settings['-startupProfileName'] = startup
+          report.settings.applied++
+        else
+          report.settings.skipped++
+          report.skipped.push {kind: 'setting', name: '-startupProfileName', reason: '启动代理不存在或格式不正确'}
+      if Object::hasOwnProperty.call(parsed, '-quickSwitchProfiles')
+        rawQuick = parsed['-quickSwitchProfiles']
+        if Array.isArray(rawQuick)
+          list = []
+          seenQuick = {}
+          for raw in rawQuick
+            name = if typeof raw == 'string' then raw.trim() else ''
+            continue unless name
+            key = OmegaPac.Profiles.nameAsKey(name)
+            continue if seenQuick[key]
+            continue unless OmegaPac.Profiles.byName(name, @_options)
+            seenQuick[key] = true
+            list.push name
+          settings['-quickSwitchProfiles'] = list
+          report.settings.applied++
+        else
+          report.settings.skipped++
+          report.skipped.push {kind: 'setting', name: '-quickSwitchProfiles', reason: '应为代理名称数组'}
+      if Object::hasOwnProperty.call(parsed, '-downloadInterval')
+        interval = Number(parsed['-downloadInterval'])
+        if isFinite(interval) and interval >= 0
+          settings['-downloadInterval'] = Math.floor(interval)
+          report.settings.applied++
+        else
+          report.settings.skipped++
+          report.skipped.push {kind: 'setting', name: '-downloadInterval', reason: '应为非负数'}
+      if Object::hasOwnProperty.call(parsed, '-customCss')
+        if typeof parsed['-customCss'] == 'string'
+          settings['-customCss'] = parsed['-customCss']
+          report.settings.applied++
+        else
+          report.settings.skipped++
+          report.skipped.push {kind: 'setting', name: '-customCss', reason: '应为字符串'}
+      for flagKey in ['siteProxyEnabled', 'siteProxySubresourceEnabled']
+        continue unless Object::hasOwnProperty.call(parsed, flagKey)
+        if typeof parsed[flagKey] == 'boolean'
+          settings[flagKey] = parsed[flagKey]
+          report.settings.applied++
+        else
+          report.settings.skipped++
+          report.skipped.push {kind: 'setting', name: flagKey, reason: '应为布尔值'}
+      if Object.keys(settings).length > 0
+        @_setOptions(settings).then => settings
+      else
+        Promise.resolve()
+    chain = chain.then =>
+      rawRules = if Array.isArray(parsed.siteProxyRules) then parsed.siteProxyRules else []
+      if opts.replaceRules == true
+        normalized = []
+        for raw in rawRules
+          res = @_normalizeSiteProxyRule(raw)
+          if res.error
+            report.rules.skipped++
+            ruleName = if raw?.site? then String(raw.site) else ''
+            report.skipped.push {kind: 'rule', name: ruleName, reason: res.error.message ? String(res.error)}
+          else
+            normalized.push res.rule
+        report.rules.added = normalized.length
+        if normalized.length > 0 or rawRules.length > 0
+          @_setOptions({'siteProxyRules': normalized})
+        else
+          Promise.resolve()
+      else
+        existing = @getSiteProxyRules()
+        existingKeys = {}
+        ruleKey = (rule) ->
+          rule.site + '|' + (if rule.coverSubdomain then '1' else '0') + '|' + (rule.paths ? []).join(',') + '|' + rule.profileName
+        for rule in existing
+          existingKeys[ruleKey(rule)] = true
+        toAdd = []
+        for raw in rawRules
+          res = @_normalizeSiteProxyRule(raw)
+          if res.error
+            report.rules.skipped++
+            ruleName = if raw?.site? then String(raw.site) else ''
+            report.skipped.push {kind: 'rule', name: ruleName, reason: res.error.message ? String(res.error)}
+            continue
+          key = ruleKey(res.rule)
+          if existingKeys[key]
+            report.rules.skipped++
+            continue
+          existingKeys[key] = true
+          toAdd.push res.rule
+        report.rules.added = toAdd.length
+        if toAdd.length > 0
+          @_setOptions({'siteProxyRules': existing.concat(toAdd)})
+        else
+          Promise.resolve()
+    if parsed.geoSpoof? and typeof parsed.geoSpoof == 'object' and not Array.isArray(parsed.geoSpoof)
+      chain = chain.then =>
+        geo = JSON.parse(JSON.stringify(parsed.geoSpoof))
+        delete geo.revision
+        @setGeoSpoofConfig(geo).then(
+          (saved) ->
+            report.geoSpoof.applied = true
+            saved
+          (err) ->
+            report.geoSpoof.error = err.message ? String(err)
+            null
+        )
+    if parsed.signalSpoof? and typeof parsed.signalSpoof == 'object' and not Array.isArray(parsed.signalSpoof)
+      chain = chain.then =>
+        signals = JSON.parse(JSON.stringify(parsed.signalSpoof))
+        delete signals.revision
+        @setSignalSpoofConfig(signals).then(
+          (saved) ->
+            report.signalSpoof.applied = true
+            saved
+          (err) ->
+            report.signalSpoof.error = err.message ? String(err)
+            null
+        )
+    chain.then -> report
 
   ###*
   # Add a site proxy whitelist rule.
@@ -1431,37 +2147,43 @@ class Options
     list
 
   ###*
-  # Append a rule to a SwitchProfile.
-  # @param {String} profileName The SwitchProfile name.
-  # @param {String} conditionType e.g. HostWildcardCondition.
-  # @param {String} pattern The match pattern.
-  # @param {String} targetName The result profile name.
+  # The condition types accepted by addSwitchRule/updateSwitchRule.
+  # @returns {Array.<{conditionType: String, allowEmpty: Boolean}>}
   ###
-  addSwitchRule: (profileName, conditionType, pattern, targetName) ->
-    @log.method('Options#addSwitchRule', this, arguments)
-    profile = OmegaPac.Profiles.byName(profileName, @_options)
-    return Promise.reject new ProfileNotExistError(profileName) unless profile
-    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
-      return Promise.reject new Error("不是 SwitchProfile：#{profileName}")
-    allowed = ['HostWildcardCondition', 'UrlWildcardCondition',
-      'HostRegexCondition', 'UrlRegexCondition', 'KeywordCondition', 'BypassCondition',
-      'IpCondition', 'HostLevelsCondition', 'WeekdayCondition', 'TimeCondition']
-    unless conditionType in allowed
-      return Promise.reject new Error('不支持的条件类型：' + conditionType)
+  getSwitchConditionTypes: ->
+    for conditionType in SWITCH_CONDITION_TYPES
+      conditionType: conditionType
+      allowEmpty: conditionType in SWITCH_EMPTY_PATTERN_TYPES
+
+  ###*
+  # Build a condition object from the UI's conditionType + pattern pair.
+  # @returns {{condition: {}}|{error: Error}}
+  ###
+  _buildSwitchCondition: (conditionType, pattern) ->
+    unless conditionType in SWITCH_CONDITION_TYPES
+      return {error: new Error('不支持的条件类型：' + conditionType)}
     pattern = String(pattern ? '').trim()
-    return Promise.reject new Error('匹配模式不能为空') unless pattern.length > 0
-    unless OmegaPac.Profiles.byName(targetName, @_options)
-      return Promise.reject new ProfileNotExistError(targetName)
+    if pattern.length == 0 and conditionType not in SWITCH_EMPTY_PATTERN_TYPES
+      return {error: new Error('匹配模式不能为空')}
 
     # 复杂条件按「模式串」解析：IP/CIDR、层数 2~4、星期 1,2,3、时间 9~18。
     condition = {conditionType: conditionType}
     switch conditionType
+      when 'TrueCondition', 'FalseCondition'
+        # 恒真/恒假不看匹配模式，条件里只保留类型。
+        condition = {conditionType: conditionType}
+      when 'HostWildcardCondition', 'UrlWildcardCondition'
+        # 支持 `|` 分隔多个模式；逐项去空白并丢掉空项。
+        parts = (part.trim() for part in pattern.split('|') when part.trim().length > 0)
+        if parts.length == 0
+          return {error: new Error('匹配模式不能为空')}
+        condition.pattern = parts.join('|')
       when 'IpCondition'
         parts = pattern.split('/')
         ippart = (parts[0] ? '').trim()
         prefix = if parts.length > 1 then Number(parts[1]) else (if ippart.indexOf(':') >= 0 then 128 else 32)
         unless ippart and (ippart.match(/^\d{1,3}(\.\d{1,3}){3}$/) or ippart.indexOf(':') >= 0) and isFinite(prefix) and prefix >= 0 and prefix <= 128
-          return Promise.reject new Error('IP 条件格式应为 1.2.3.4/24')
+          return {error: new Error('IP 条件格式应为 1.2.3.4/24')}
         condition.ip = ippart
         condition.prefixLength = prefix
       when 'HostLevelsCondition'
@@ -1469,13 +2191,13 @@ class Options
         minValue = parseInt(parts[0], 10)
         maxValue = parseInt(parts[1], 10)
         unless isFinite(minValue) and isFinite(maxValue) and minValue >= 0 and maxValue >= minValue
-          return Promise.reject new Error('域名层数格式应为 2~4')
+          return {error: new Error('域名层数格式应为 2~4')}
         condition.minValue = minValue
         condition.maxValue = maxValue
       when 'WeekdayCondition'
         nums = pattern.split(',').map((x) -> parseInt(x, 10))
         valid = nums.length > 0 and nums.every((x) -> isFinite(x) and x >= 0 and x <= 6)
-        return Promise.reject new Error('星期格式应为 0,1,2（0=周日）') unless valid
+        return {error: new Error('星期格式应为 0,1,2（0=周日）')} unless valid
         days = ('0' for i in [0...7])
         for i in nums when i >= 0 and i <= 6
           days[i] = '1'
@@ -1485,22 +2207,120 @@ class Options
         startHour = parseInt(parts[0], 10)
         endHour = parseInt(parts[1], 10)
         unless isFinite(startHour) and isFinite(endHour) and startHour >= 0 and startHour < 24 and endHour >= 0 and endHour < 24
-          return Promise.reject new Error('时间格式应为 9~18（0-23 时）')
+          return {error: new Error('时间格式应为 9~18（0-23 时）')}
         condition.startHour = startHour
         condition.endHour = endHour
       else
         condition.pattern = pattern
+    {condition: condition}
+
+  ###*
+  # Serialize one rule for UI callers.
+  ###
+  _switchRuleResult: (index, rule) ->
+    condition = rule.condition ? {}
+    index: index
+    conditionType: condition.conditionType ? ''
+    pattern: if condition.pattern? then String(condition.pattern) else ''
+    text: OmegaPac.Conditions.str(condition)
+    profileName: rule.profileName
+
+  ###*
+  # Append a rule to a SwitchProfile.
+  # @param {String} profileName The SwitchProfile name.
+  # @param {String} conditionType e.g. HostWildcardCondition.
+  # @param {String} pattern The match pattern (may be empty for True/False).
+  # @param {String} targetName The result profile name.
+  # @returns {Promise.<{index: Number, conditionType: String, pattern: String,
+  #   text: String, profileName: String}>}
+  ###
+  addSwitchRule: (profileName, conditionType, pattern, targetName) ->
+    @log.method('Options#addSwitchRule', this, arguments)
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    return Promise.reject new ProfileNotExistError(profileName) unless profile
+    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+      return Promise.reject new Error("不是 SwitchProfile：#{profileName}")
+    built = @_buildSwitchCondition(conditionType, pattern)
+    return Promise.reject built.error if built.error
+    unless OmegaPac.Profiles.byName(targetName, @_options)
+      return Promise.reject new ProfileNotExistError(targetName)
 
     profile.rules.push
-      condition: condition
+      condition: built.condition
       profileName: targetName
     OmegaPac.Profiles.updateRevision(profile)
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
-    @_setOptions(changes).then => {
-      index: profile.rules.length - 1
-      text: OmegaPac.Conditions.str(profile.rules[profile.rules.length - 1].condition)
-    }
+    @_setOptions(changes).then =>
+      @_switchRuleResult(profile.rules.length - 1, profile.rules[profile.rules.length - 1])
+
+  ###*
+  # Edit an existing rule of a SwitchProfile in place.
+  # Accepts either an object of fields or positional arguments:
+  #   updateSwitchRule(name, index, {conditionType, pattern, targetName})
+  #   updateSwitchRule(name, index, conditionType, pattern, targetName)
+  # Omitted fields keep their current value; an empty conditionType/pattern
+  # only updates the target.
+  # @returns {Promise.<{index: Number, conditionType: String, pattern: String,
+  #   text: String, profileName: String}>}
+  ###
+  updateSwitchRule: (profileName, index, conditionTypeOrFields, pattern, targetName) ->
+    @log.method('Options#updateSwitchRule', this, arguments)
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    return Promise.reject new ProfileNotExistError(profileName) unless profile
+    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+      return Promise.reject new Error("不是 SwitchProfile：#{profileName}")
+    index = Number(index)
+    unless isFinite(index) and index >= 0 and index < profile.rules.length
+      return Promise.reject new Error('规则不存在：#' + index)
+    rule = profile.rules[index]
+    hasOwn = (obj, key) -> Object::hasOwnProperty.call(obj, key)
+
+    isFields = conditionTypeOrFields? and typeof conditionTypeOrFields == 'object'
+    if isFields
+      fields = conditionTypeOrFields
+      newType = fields.conditionType
+      newPattern = fields.pattern
+      newTarget = if hasOwn(fields, 'targetName') then fields.targetName else fields.profileName
+      hasCondition = hasOwn(fields, 'conditionType') or hasOwn(fields, 'pattern')
+      hasTarget = hasOwn(fields, 'targetName') or hasOwn(fields, 'profileName')
+    else
+      newType = conditionTypeOrFields
+      newPattern = pattern
+      newTarget = targetName
+      hasCondition = newType? or newPattern?
+      hasTarget = newTarget?
+
+    if hasCondition
+      current = rule.condition ? {}
+      explicitPattern = if isFields then hasOwn(fields, 'pattern') and newPattern? else newPattern?
+      if newType? and newType isnt ''
+        # 明确给出类型时视为整条条件重设：未同时给模式则按空串处理。
+        type = newType
+        pat = if explicitPattern then newPattern else ''
+      else if explicitPattern
+        # 只给模式：沿用现有条件类型。
+        type = current.conditionType
+        pat = newPattern
+      else
+        hasCondition = false
+      if hasCondition
+        built = @_buildSwitchCondition(type, pat)
+        return Promise.reject built.error if built.error
+        newCondition = built.condition
+
+    if hasTarget
+      unless typeof newTarget == 'string' and OmegaPac.Profiles.byName(newTarget, @_options)
+        return Promise.reject new ProfileNotExistError(newTarget)
+
+    # 全部校验通过后才落改动，失败时原规则保持不变。
+    rule.condition = newCondition if newCondition?
+    rule.profileName = newTarget if hasTarget
+
+    OmegaPac.Profiles.updateRevision(profile)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
+    @_setOptions(changes).then => @_switchRuleResult(index, rule)
 
   ###*
   # Remove one rule (by index) from a SwitchProfile.
@@ -1545,58 +2365,312 @@ class Options
     @_setOptions(changes)
 
   ###*
-  # Add a profile to the options
+  # Add a profile to the options. Type-specific defaults (defaultProfileName,
+  # rules, bypassList, ...) are filled in by OmegaPac.Profiles.create.
   # @param {{}} profile The profile to create
   # @returns {Promise<{}>} The saved profile
   ###
   addProfile: (profile) ->
     @log.method('Options#addProfile', this, arguments)
+    if not profile? or typeof profile != 'object'
+      return Promise.reject new Error('无效的代理配置')
+    if typeof profile.name != 'string' or not profile.name.trim().length
+      return Promise.reject new Error('代理名称不能为空')
+    if profile.profileType not in IMPORTABLE_PROFILE_TYPES
+      return Promise.reject new Error('不支持的代理类型：' + profile.profileType)
     if OmegaPac.Profiles.byName(profile.name, @_options)
       return Promise.reject(
         new Error("Target name #{profile.name} already taken!"))
     else
+      profile = OmegaPac.Profiles.create(profile)
       changes = {}
       changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
       @_setOptions(changes)
 
   ###*
-  # Update an existing FixedProfile's proxy endpoint in place.
-  # Only the proxy endpoint is touched so unrelated settings (bypassList,
-  # color, revision history) are preserved.
+  # Update an existing FixedProfile's proxy endpoints and credentials in place.
+  # Only proxy-related fields are touched so unrelated settings (bypassList
+  # when omitted, color, revision history) are preserved.
+  #
+  # Backward compatible: calling with three arguments (no `extra`) keeps the
+  # legacy behaviour of writing a single fallbackProxy and clearing the
+  # per-protocol branches. Pass `extra` (even {}) to keep existing
+  # per-protocol branches and auth untouched.
+  #
   # @param {String} name The profile name.
-  # @param {{scheme: String, host: String, port: Number}} proxy The new endpoint.
+  # @param {?{scheme: String, host: String, port: Number}} proxy Fallback endpoint.
+  # @param {?Array.<String>} bypass New bypass patterns; omitted keeps existing.
+  # @param {?{}} extra Extended fields:
+  #   - perProtocol: {http, https, ftp}, each {scheme, host, port} or null.
+  #     When present the map replaces the per-protocol branches as a whole:
+  #     null/absent protocol removes that branch.
+  #   - auth: {fallbackProxy|proxyForHttp|proxyForHttps|proxyForFtp|all:
+  #     {username, password}|null}. Protocol aliases http/https/ftp are
+  #     accepted, as is a top-level {username, password} shorthand for
+  #     fallbackProxy. null removes all auth; key omitted keeps existing.
+  #   - color: '#rrggbb'.
   # @returns {Promise<{}>} The updated profile.
   ###
-  updateProfileProxy: (name, proxy, bypass) ->
+  updateProfileProxy: (name, proxy, bypass, extra) ->
     @log.method('Options#updateProfileProxy', this, arguments)
     profile = OmegaPac.Profiles.byName(name, @_options)
     return Promise.reject(new Options.ProfileNotExistError(name)) unless profile
     unless profile.profileType == 'FixedProfile'
       return Promise.reject(
         new Error('只能编辑固定代理（FixedProfile），当前类型为 ' + profile.profileType))
-    scheme = proxy?.scheme
-    host = proxy?.host
-    port = Number(proxy?.port)
-    unless scheme in ['http', 'https', 'socks4', 'socks5']
-      return Promise.reject(new Error('不支持的代理类型：' + scheme))
-    unless typeof host == 'string' and host.length > 0
-      return Promise.reject(new Error('代理主机不能为空'))
-    unless isFinite(port) and port >= 1 and port <= 65535
-      return Promise.reject(new Error('代理端口需在 1 ~ 65535 之间'))
+
     updated = JSON.parse(JSON.stringify(profile))
-    # 统一写到 fallbackProxy，并清掉按协议单独设置的分支，
-    # 否则旧的 proxyForHttp 等会覆盖新地址。
-    delete updated['proxyForHttp']
-    delete updated['proxyForHttps']
-    delete updated['proxyForFtp']
-    updated['fallbackProxy'] = {scheme: scheme, host: host, port: port}
+    validateEndpoint = (endpoint) ->
+      scheme = endpoint?.scheme
+      host = endpoint?.host
+      port = Number(endpoint?.port)
+      unless scheme in FIXED_PROXY_SCHEMES
+        return {error: new Error('不支持的代理类型：' + scheme)}
+      unless typeof host == 'string' and host.length > 0
+        return {error: new Error('代理主机不能为空')}
+      unless isFinite(port) and port >= 1 and port <= 65535
+        return {error: new Error('代理端口需在 1 ~ 65535 之间')}
+      {endpoint: {scheme: scheme, host: host, port: port}}
+
+    hasExtra = extra? and typeof extra == 'object'
+    perProtocol = if hasExtra and extra.perProtocol? then extra.perProtocol else null
+    if not proxy? and not perProtocol?
+      return Promise.reject new Error('代理主机不能为空')
+    if proxy?
+      checked = validateEndpoint(proxy)
+      return Promise.reject checked.error if checked.error
+      updated['fallbackProxy'] = checked.endpoint
+    # 旧调用（无 extra）沿用原语义：清掉按协议分支，否则旧分支会覆盖新地址。
+    if not hasExtra
+      delete updated['proxyForHttp']
+      delete updated['proxyForHttps']
+      delete updated['proxyForFtp']
+    if perProtocol?
+      unless typeof perProtocol == 'object'
+        return Promise.reject new Error('perProtocol 应为 {http, https, ftp} 对象')
+      for proto in ['http', 'https', 'ftp']
+        prop = PER_PROTOCOL_PROPS[proto]
+        endpoint = perProtocol[proto]
+        if endpoint?
+          checked = validateEndpoint(endpoint)
+          return Promise.reject checked.error if checked.error
+          updated[prop] = checked.endpoint
+        else
+          delete updated[prop]
+
     if Array.isArray(bypass)
       updated['bypassList'] = for pattern in bypass
         {conditionType: 'BypassCondition', pattern: String(pattern)}
+
+    hasOwn = (obj, key) -> Object::hasOwnProperty.call(obj, key)
+    if hasExtra and hasOwn(extra, 'auth')
+      auth = extra.auth
+      if not auth?
+        delete updated['auth']
+      else
+        unless typeof auth == 'object'
+          return Promise.reject new Error('auth 应为对象或 null')
+        # 保留已有凭据，仅按传入的键覆盖。
+        normalized = {}
+        if updated['auth']? and typeof updated['auth'] == 'object'
+          for prop in AUTH_PROPS
+            if updated['auth'][prop]?
+              normalized[prop] =
+                username: updated['auth'][prop].username ? ''
+                password: updated['auth'][prop].password ? ''
+        entries = {}
+        if hasOwn(auth, 'username') or hasOwn(auth, 'password')
+          entries['fallbackProxy'] = auth
+        for own rawKey, value of auth
+          continue if rawKey in ['username', 'password']
+          key = AUTH_ALIASES[rawKey] ? rawKey
+          unless key in AUTH_PROPS
+            return Promise.reject new Error('不支持的认证分支：' + rawKey)
+          entries[key] = value
+        for own key, value of entries
+          if not value?
+            delete normalized[key]
+            continue
+          username = if typeof value == 'object' then value.username else undefined
+          password = if typeof value == 'object' then value.password else undefined
+          username = String(username ? '')
+          password = String(password ? '')
+          if not username.length
+            if password.length
+              return Promise.reject new Error('认证用户名不能为空')
+            delete normalized[key]
+            continue
+          normalized[key] = {username: username, password: password}
+        if Object.keys(normalized).length > 0
+          updated['auth'] = normalized
+        else
+          delete updated['auth']
+    # 分支已不存在的凭据不再保留（all 始终保留）；即使本次没有传 auth，
+    # 只要 perProtocol 删掉了某个分支，也要清掉它遗留的凭据。
+    if updated['auth']? and typeof updated['auth'] == 'object'
+      for prop in ['fallbackProxy', 'proxyForHttp', 'proxyForHttps', 'proxyForFtp']
+        delete updated['auth'][prop] unless updated[prop]?
+      if Object.keys(updated['auth']).length == 0
+        delete updated['auth']
+
+    if hasExtra and hasOwn(extra, 'color')
+      color = extra.color
+      unless typeof color == 'string' and PROFILE_COLOR_PATTERN.test(color)
+        return Promise.reject new Error('颜色格式应为 #rrggbb')
+      updated['color'] = color
+
     OmegaPac.Profiles.updateRevision(updated)
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(name)] = updated
     @_setOptions(changes).then -> updated
+
+  ###*
+  # Update a VirtualProfile (虚拟代理): set the profile it delegates to.
+  # @param {String} name The VirtualProfile name.
+  # @param {String|{defaultProfileName: String}} target Target profile name or fields.
+  # @returns {Promise<{}>} The updated profile.
+  ###
+  updateProfileVirtual: (name, target) ->
+    @log.method('Options#updateProfileVirtual', this, arguments)
+    profile = OmegaPac.Profiles.byName(name, @_options)
+    return Promise.reject new ProfileNotExistError(name) unless profile
+    unless profile.profileType == 'VirtualProfile'
+      return Promise.reject new Error("不是 VirtualProfile：#{name}")
+    defaultProfileName = if typeof target == 'object' and target? then target.defaultProfileName else target
+    unless typeof defaultProfileName == 'string' and defaultProfileName.length > 0
+      return Promise.reject new Error('默认目标代理不能为空')
+    if defaultProfileName == name
+      return Promise.reject new Error('默认目标不能是虚拟代理自己')
+    unless OmegaPac.Profiles.byName(defaultProfileName, @_options)
+      return Promise.reject new ProfileNotExistError(defaultProfileName)
+
+    updated = JSON.parse(JSON.stringify(profile))
+    updated.defaultProfileName = defaultProfileName
+    OmegaPac.Profiles.updateRevision(updated)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(name)] = updated
+    @_setOptions(changes).then -> updated
+
+  ###*
+  # Set the color swatch of any custom profile.
+  # @param {String} name The profile name.
+  # @param {String} color Hex color in #rrggbb form.
+  # @returns {Promise<{}>} The updated profile.
+  ###
+  setProfileColor: (name, color) ->
+    @log.method('Options#setProfileColor', this, arguments)
+    profile = OmegaPac.Profiles.byName(name, @_options)
+    return Promise.reject new ProfileNotExistError(name) unless profile
+    key = OmegaPac.Profiles.nameAsKey(name)
+    if OmegaPac.Profiles.builtinProfiles[key]
+      return Promise.reject new Error('内置代理不可修改颜色：' + name)
+    unless typeof color == 'string' and PROFILE_COLOR_PATTERN.test(color)
+      return Promise.reject new Error('颜色格式应为 #rrggbb')
+    updated = JSON.parse(JSON.stringify(profile))
+    updated.color = color
+    OmegaPac.Profiles.updateRevision(updated)
+    changes = {}
+    changes[key] = updated
+    @_setOptions(changes).then -> updated
+
+  ###*
+  # Export a single custom profile as a plain JSON-serializable object.
+  # Runtime-only fields (revision, lastUpdate, ...) are stripped; for
+  # RuleListProfile the generated pacScript is stripped too.
+  # Synchronous; background dispatch wraps it in a Promise.
+  # @param {String} name The profile name.
+  # @returns {{}} A deep copy safe to store or stringify.
+  ###
+  exportProfile: (name) ->
+    @log.method('Options#exportProfile', this, arguments)
+    profile = OmegaPac.Profiles.byName(name, @_options)
+    if not profile
+      throw new ProfileNotExistError(name)
+    key = OmegaPac.Profiles.nameAsKey(name)
+    if OmegaPac.Profiles.builtinProfiles[key]
+      throw new Error('内置代理不可导出：' + name)
+    exported = JSON.parse(JSON.stringify(profile))
+    for field in EXPORT_INTERNAL_KEYS
+      delete exported[field]
+    if exported.profileType == 'RuleListProfile'
+      delete exported['pacScript']
+    exported
+
+  ###*
+  # Import a profile previously produced by exportProfile (object or JSON
+  # string) and save it as a new custom profile.
+  # @param {{}|String} data The exported profile.
+  # @param {?{name: String, overwrite: Boolean}} opts Optional new name and
+  #   whether to replace an existing custom profile of the same name.
+  # @returns {Promise<{}>} The saved profile.
+  ###
+  importProfile: (data, opts) ->
+    @log.method('Options#importProfile', this, arguments)
+    opts ?= {}
+    if typeof data == 'string'
+      try
+        data = JSON.parse(data)
+      catch e
+        return Promise.reject new Error('导入内容不是有效的 JSON：' + e.message)
+    if not data? or typeof data != 'object' or Array.isArray(data)
+      return Promise.reject new Error('导入内容应为单个代理配置对象')
+    profileType = data.profileType
+    unless profileType in IMPORTABLE_PROFILE_TYPES
+      return Promise.reject new Error('不支持的代理类型：' + profileType)
+    name = if typeof opts.name == 'string' and opts.name.trim().length then opts.name.trim() else data.name
+    if typeof name != 'string' or not name.trim().length
+      return Promise.reject new Error('代理名称不能为空')
+    name = name.trim()
+    imported = JSON.parse(JSON.stringify(data))
+    for field in EXPORT_INTERNAL_KEYS
+      delete imported[field]
+    imported.name = name
+    imported.profileType = profileType
+    if profileType == 'RuleListProfile'
+      delete imported['pacScript']
+
+    existing = OmegaPac.Profiles.byName(name, @_options)
+    if existing
+      key = OmegaPac.Profiles.nameAsKey(name)
+      if OmegaPac.Profiles.builtinProfiles[key]
+        return Promise.reject new Error('内置代理不可覆盖：' + name)
+      unless opts.overwrite
+        return Promise.reject new Error("Target name #{name} already taken!")
+      imported = OmegaPac.Profiles.create(imported)
+      OmegaPac.Profiles.updateRevision(imported)
+      changes = {}
+      changes[key] = imported
+      return @_setOptions(changes).then -> imported
+    imported = OmegaPac.Profiles.create(imported)
+    OmegaPac.Profiles.updateRevision(imported)
+    @addProfile(imported).then -> imported
+
+  ###*
+  # Export the rule list text of a profile (thin wrapper around omega-pac).
+  # SwitchProfile/VirtualProfile: composed by OmegaPac.RuleList.Switchy.
+  # RuleListProfile: its stored ruleList text.
+  # @param {String} profileName The profile name.
+  # @param {?{withResult: Boolean, useExclusive: Boolean}} opts Compose options.
+  # @returns {Promise<String>} The rule list text.
+  ###
+  exportRuleList: (profileName, opts) ->
+    @log.method('Options#exportRuleList', this, arguments)
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    return Promise.reject new ProfileNotExistError(profileName) unless profile
+    switch profile.profileType
+      when 'SwitchProfile', 'VirtualProfile'
+        try
+          text = OmegaPac.RuleList['Switchy'].compose({
+            rules: profile.rules ? []
+            defaultProfileName: profile.defaultProfileName
+          }, opts ? {})
+          Promise.resolve(text)
+        catch e
+          Promise.reject(e)
+      when 'RuleListProfile'
+        Promise.resolve(String(profile.ruleList ? ''))
+      else
+        Promise.reject new Error('该代理类型不支持导出规则列表：' + profile.profileType)
 
   ###*
   # Delete a profile. Built-in profiles cannot be deleted.

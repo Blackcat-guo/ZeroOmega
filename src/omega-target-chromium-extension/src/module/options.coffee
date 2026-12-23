@@ -12,6 +12,8 @@ TEMPPROFILEKEY = 'tempProfileState'
 class ChromeOptions extends OmegaTarget.Options
   _inspect: null
   _actionForUrl: null
+  # P1-X01：由 background 注入的 badge/title/icon 单一状态机协调器。
+  _indicator: null
 
   fetchUrl: fetchUrl
   _networkInspectPorts: []
@@ -21,10 +23,8 @@ class ChromeOptions extends OmegaTarget.Options
 
     chrome.runtime.onConnect.addListener((port) =>
       return if port.name isnt 'network-inspect'
-      unless @_requestMonitor
-        originalEnabled = @_monitorWebRequests
-        @setMonitorWebRequests(true)
-        @_monitorWebRequests = originalEnabled
+      # 关闭网络检测后不再偷偷创建监视器：仅在选项开启时才惰性建立。
+      @setMonitorWebRequests(true) if @_monitorWebRequests and not @_requestMonitor?
       port.postMessage({
         type: 'connected'
       })
@@ -32,10 +32,12 @@ class ChromeOptions extends OmegaTarget.Options
         switch msg.type
           when 'init'
             requestTabId = msg.tabId
-            _tabInfo = @_requestMonitor.tabInfo
+            tabInfo = @_requestMonitor?.tabInfo or {}
+            _tabInfo = {}
             if requestTabId
-              _tabInfo = {}
-              _tabInfo[requestTabId] = @_requestMonitor.tabInfo[requestTabId]
+              _tabInfo[requestTabId] = tabInfo[requestTabId] if tabInfo[requestTabId]?
+            else
+              _tabInfo = tabInfo
             port.postMessage({
               type: 'init'
               data: _tabInfo
@@ -50,6 +52,9 @@ class ChromeOptions extends OmegaTarget.Options
           pos = @_networkInspectPorts.indexOf(port)
           if pos >= 0
             @_networkInspectPorts.splice(pos, 1)
+        # 没有页面再观察且选项已关闭时，确保监视器被销毁。
+        if @_networkInspectPorts.length == 0 and not @_monitorWebRequests and @_requestMonitor?
+          @_destroyRequestMonitor()
       port.onDisconnect.addListener(disConnect)
     )
 
@@ -177,13 +182,22 @@ class ChromeOptions extends OmegaTarget.Options
         else
           text: '?'
           color: '#49afcd'
-    chrome.action.setBadgeText(text: options.text)
-    chrome.action.setBadgeBackgroundColor(color: options.color)
-    if options.title
-      @_badgeTitle = options.title
-      chrome.action.setTitle(title: options.title)
+    # P1-X01：badge 写入改道协调器（无协调器时保留旧的直接写入以便独立使用）。
+    if @_indicator?
+      @_badgeTitle = options.title ? null
+      @_indicator.setProxyBadge({
+        text: options.text
+        color: options.color
+        title: options.title ? null
+      })
     else
-      @_badgeTitle = null
+      chrome.action.setBadgeText(text: options.text)
+      chrome.action.setBadgeBackgroundColor(color: options.color)
+      if options.title
+        @_badgeTitle = options.title
+        chrome.action.setTitle(title: options.title)
+      else
+        @_badgeTitle = null
   clearBadge: ->
     return if @externalApi.disabled
     if @_badgeTitle
@@ -191,7 +205,11 @@ class ChromeOptions extends OmegaTarget.Options
     if @_proxyNotControllable
       @setBadge()
     else
-      chrome.action.setBadgeText?(text: '')
+      if @_indicator?
+        @_badgeTitle = null
+        @_indicator.setProxyBadge(null)
+      else
+        chrome.action.setBadgeText?(text: '')
     return
 
   _quickSwitchCanEnable: false
@@ -216,7 +234,44 @@ class ChromeOptions extends OmegaTarget.Options
   _requestMonitor: null
   _monitorWebRequests: false
   _tabRequestInfoPorts: null
+  _tabRequestInfoListener: null
+
+  # 销毁监视器：停止监听并释放缓存，之后可被重新开启。
+  _destroyRequestMonitor: ->
+    monitor = @_requestMonitor
+    @_requestMonitor = null
+    @_tabRequestInfoPorts = null
+    try
+      monitor?.stop?()
+    catch e
+      console.log('error:', e)
+    return
+
+  # tabRequestInfo 端口监听只注册一次，避免重复开关后累积监听器。
+  _ensureTabRequestInfoListener: ->
+    return if @_tabRequestInfoListener
+    @_tabRequestInfoListener = (rawPort) =>
+      return unless rawPort.name == 'tabRequestInfo'
+      return unless @_monitorWebRequests and @_requestMonitor?
+      tabId = null
+      port = new ChromePort(rawPort)
+      port.onMessage.addListener (msg) =>
+        return unless @_requestMonitor? and @_tabRequestInfoPorts?
+        tabId = msg.tabId
+        @_tabRequestInfoPorts[tabId] = port
+        info = @_requestMonitor.tabInfo[tabId]
+        if info
+          port.postMessage({
+            errorCount: info.errorCount
+            summary: info.summary
+          })
+      port.onDisconnect.addListener =>
+        delete @_tabRequestInfoPorts[tabId] if tabId? and @_tabRequestInfoPorts?
+    chrome.runtime.onConnect.addListener(@_tabRequestInfoListener)
+    return
+
   setMonitorWebRequests: (enabled) ->
+    enabled = !!enabled
     @_monitorWebRequests = enabled
     if enabled and not @_requestMonitor?
       @_tabRequestInfoPorts = {}
@@ -248,44 +303,38 @@ class ChromeOptions extends OmegaTarget.Options
         return unless @_monitorWebRequests
         if info.errorCount > 0
           info.badgeSet = true
-          badge = {text: info.errorCount.toString(), color: '#f0ad4e'}
-          chrome.action.setBadgeText(text: badge.text, tabId: tabId)
-          .catch((e) ->
-            console.log('error:',e)
-          )
-          chrome.action.setBadgeBackgroundColor(
-            color: badge.color
-            tabId: tabId
-          ).catch((e) ->
-            console.log('error:',e)
-          )
+          if @_indicator?
+            @_indicator.setErrorCount(tabId, info.errorCount)
+          else
+            badge = {text: info.errorCount.toString(), color: '#f0ad4e'}
+            chrome.action.setBadgeText(text: badge.text, tabId: tabId)
+            .catch((e) ->
+              console.log('error:',e)
+            )
+            chrome.action.setBadgeBackgroundColor(
+              color: badge.color
+              tabId: tabId
+            ).catch((e) ->
+              console.log('error:',e)
+            )
         else if info.badgeSet
           info.badgeSet = false
-          chrome.action.setBadgeText(text: '', tabId: tabId)
-          .catch((e) ->
-            console.log('error:',e)
-          )
-        @_tabRequestInfoPorts[tabId]?.postMessage({
+          if @_indicator?
+            @_indicator.setErrorCount(tabId, 0)
+          else
+            chrome.action.setBadgeText(text: '', tabId: tabId)
+            .catch((e) ->
+              console.log('error:',e)
+            )
+        @_tabRequestInfoPorts?[tabId]?.postMessage({
           errorCount: info.errorCount
           summary: info.summary
         })
-
-      chrome.runtime.onConnect.addListener (rawPort) =>
-        return unless rawPort.name == 'tabRequestInfo'
-        return unless @_monitorWebRequests
-        tabId = null
-        port = new ChromePort(rawPort)
-        port.onMessage.addListener (msg) =>
-          tabId = msg.tabId
-          @_tabRequestInfoPorts[tabId] = port
-          info = @_requestMonitor.tabInfo[tabId]
-          if info
-            port.postMessage({
-              errorCount: info.errorCount
-              summary: info.summary
-            })
-        port.onDisconnect.addListener =>
-          delete @_tabRequestInfoPorts[tabId] if tabId?
+      @_ensureTabRequestInfoListener()
+    else if not enabled and @_requestMonitor?
+      # P1-ZO-10：关闭开关时销毁监视器（移除监听、清理缓存）。
+      @_destroyRequestMonitor()
+    return
 
   schedule: (name, periodInMinutes) ->
     name = 'omega.' + name
@@ -331,9 +380,18 @@ class ChromeOptions extends OmegaTarget.Options
     console.log('first run ....')
     chrome.tabs.create url: chrome.runtime.getURL('options.html')
 
+  # P1-X01：popup 的 tabInfo 从同一协调器读 GeoSpoof badge 状态（总关为 enabled:false）。
+  getGeoStatus: (tabId) ->
+    if @_indicator? and @_indicator.getGeoStatus?
+      return @_indicator.getGeoStatus(tabId)
+    {enabled: false, status: null, label: '', siteLocationId: '', color: null, line: null}
+
   getPageInfo: ({tabId, url}) ->
     errorCount = @_requestMonitor?.tabInfo[tabId]?.errorCount
+    geoStatus = @getGeoStatus(tabId)
     result = if errorCount then {errorCount: errorCount} else null
+    if geoStatus?.enabled
+      result = {errorCount: errorCount, geoStatus: geoStatus}
     getBadge = new Promise (resolve, reject) ->
       if not chrome.action.getBadgeText?
         resolve('')
@@ -366,6 +424,7 @@ class ChromeOptions extends OmegaTarget.Options
         subdomain: subdomain
         tempRuleProfileName: @queryTempRule(domain)
         errorCount: errorCount
+        geoStatus: geoStatus
       }
 
 module.exports = ChromeOptions

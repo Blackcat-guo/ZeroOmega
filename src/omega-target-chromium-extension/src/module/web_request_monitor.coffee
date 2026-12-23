@@ -10,41 +10,93 @@ module.exports = class WebRequestMonitor
     @_callbacks = []
     @_tabCallbacks = []
     @tabInfo = {}
+    @_handlers = null
+    @_tabHandlers = null
 
   _callbacks: null
+  _handlers: null
+  _tabHandlers: null
   watching: false
   timer: null
+
+  # 移除单个监听器（旧环境/测试桩可能没有 removeListener）。
+  _removeListener: (event, handler) ->
+    return unless event and handler
+    if typeof event.removeListener == 'function'
+      try
+        event.removeListener(handler)
+      catch e
+        console.log('failed to remove listener', e)
+    return
+
   watch: (callback) ->
     @_callbacks.push(callback)
     return if @watching
     if not chrome.webRequest
       console.log('Request monitor disabled! No webRequest permission.')
       return
+    # 保存绑定后的处理器引用，stop() 时才能精确移除（匿名 .bind(this) 无法移除）。
+    handlers = @_handlers = {
+      beforeRequest: @_requestStart.bind(this)
+      headersReceived: @_requestHeadersReceived.bind(this)
+      beforeRedirect: @_requestRedirected.bind(this)
+      completed: @_requestDone.bind(this)
+      errorOccurred: @_requestError.bind(this)
+    }
     chrome.webRequest.onBeforeRequest.addListener(
-      @_requestStart.bind(this)
+      handlers.beforeRequest
       {urls: ['<all_urls>']}
     )
     chrome.webRequest.onHeadersReceived.addListener(
-      @_requestHeadersReceived.bind(this)
+      handlers.headersReceived
       {urls: ['<all_urls>']}
     )
     chrome.webRequest.onBeforeRedirect.addListener(
-      @_requestRedirected.bind(this)
+      handlers.beforeRedirect
       {urls: ['<all_urls>']}
     )
     extraInfoSpec = ["responseHeaders"]
     unless globalThis.localStorage # chrome only
       extraInfoSpec.push('extraHeaders')
     chrome.webRequest.onCompleted.addListener(
-      @_requestDone.bind(this)
+      handlers.completed
       {urls: ['<all_urls>']}
       extraInfoSpec
     )
     chrome.webRequest.onErrorOccurred.addListener(
-      @_requestError.bind(this)
+      handlers.errorOccurred
       {urls: ['<all_urls>']}
     )
     @watching = true
+
+  # 停止监控：移除全部 webRequest / tabs 监听、清理定时器与缓存。
+  stop: ->
+    @watching = false
+    @tabsWatching = false
+    handlers = @_handlers
+    @_handlers = null
+    if handlers and chrome.webRequest
+      @_removeListener(chrome.webRequest.onBeforeRequest, handlers.beforeRequest)
+      @_removeListener(chrome.webRequest.onHeadersReceived, handlers.headersReceived)
+      @_removeListener(chrome.webRequest.onBeforeRedirect, handlers.beforeRedirect)
+      @_removeListener(chrome.webRequest.onCompleted, handlers.completed)
+      @_removeListener(chrome.webRequest.onErrorOccurred, handlers.errorOccurred)
+    tabHandlers = @_tabHandlers
+    @_tabHandlers = null
+    if tabHandlers and chrome.tabs
+      @_removeListener(chrome.tabs.onCreated, tabHandlers.created)
+      @_removeListener(chrome.tabs.onRemoved, tabHandlers.removed)
+      @_removeListener(chrome.tabs.onReplaced, tabHandlers.replaced)
+      @_removeListener(chrome.tabs.onUpdated, tabHandlers.updated)
+    if @timer?
+      clearInterval(@timer)
+      @timer = null
+    @_callbacks = []
+    @_tabCallbacks = []
+    @_requests = {}
+    @_recentRequests = new Heap((a, b) -> a._startTime - b._startTime)
+    @tabInfo = {}
+    return
 
   _requests: null
   _recentRequests: null
@@ -131,19 +183,25 @@ module.exports = class WebRequestMonitor
     return if @tabsWatching
     @watch(@setTabRequestInfo.bind(this))
     @tabsWatching = true
-    chrome.tabs.onCreated.addListener (tab) =>
-      return unless tab.id
-      @tabInfo[tab.id] = @_newTabInfo()
-    chrome.tabs.onRemoved.addListener (tabId) =>
-      delete @tabInfo[tabId]
-    chrome.tabs.onReplaced?.addListener (added, removed) =>
-      @tabInfo[added] ?= @_newTabInfo()
-      delete @tabInfo[removed]
-    chrome.tabs.onUpdated.addListener (tabId, changeInfo, tab) =>
-      info = @tabInfo[tab.id] ?= @_newTabInfo()
-      return unless info
-      for callback in @_tabCallbacks
-        callback(tab.id, info, null, 'updated')
+    tabHandlers = @_tabHandlers = {
+      created: (tab) =>
+        return unless tab.id
+        @tabInfo[tab.id] = @_newTabInfo()
+      removed: (tabId) =>
+        delete @tabInfo[tabId]
+      replaced: (added, removed) =>
+        @tabInfo[added] ?= @_newTabInfo()
+        delete @tabInfo[removed]
+      updated: (tabId, changeInfo, tab) =>
+        info = @tabInfo[tab.id] ?= @_newTabInfo()
+        return unless info
+        for callback in @_tabCallbacks
+          callback(tab.id, info, null, 'updated')
+    }
+    chrome.tabs.onCreated.addListener(tabHandlers.created)
+    chrome.tabs.onRemoved.addListener(tabHandlers.removed)
+    chrome.tabs.onReplaced?.addListener(tabHandlers.replaced)
+    chrome.tabs.onUpdated.addListener(tabHandlers.updated)
     chrome.tabs.query {}, (tabs) =>
       for tab in tabs
         @tabInfo[tab.id] ?= @_newTabInfo()

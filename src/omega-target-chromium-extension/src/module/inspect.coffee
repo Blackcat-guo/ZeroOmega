@@ -14,6 +14,14 @@ module.exports = class Inspect
     # https://developer.chrome.com/extensions/contextMenus
     return unless chrome.i18n.getUILanguage?
 
+    # P1-ZO-12：Chrome 端检查菜单由 background_preload 在 SW 启动时统一创建，
+    # 这里只切换可见性（避免与启动预加载重复 create 触发 duplicate id）。
+    control = globalThis.zeroInspectMenuControl
+    if control?.setVisible?
+      control.setVisible(true)
+      @_enabled = true
+      return
+
     return if @_enabled
 
     webResource = [
@@ -63,8 +71,14 @@ module.exports = class Inspect
     @_enabled = true
 
   disable: ->
+    control = globalThis.zeroInspectMenuControl
+    if control?.setVisible?
+      control.setVisible(false)
+      @_enabled = false
+      return
     return unless @_enabled
-    for own menuId of @propForMenuItem
+    # 修复：propForMenuItem 是原型属性，for own 枚举不到任何键，旧实现从未移除菜单。
+    for own menuId of @propForMenuItem when Object::hasOwnProperty.call(@propForMenuItem, menuId)
       try chrome.contextMenus.remove(menuId)
     @_enabled = false
 
