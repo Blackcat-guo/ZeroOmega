@@ -32,6 +32,8 @@ compile(path.join(extCoffeeDir,'background_preload.coffee'), 'background_preload
 compile(path.join(extCoffeeDir,'omega_debug.coffee'), 'omega_debug.js');
 // P2-GEO-01：引擎级时区（chrome.debugger / CDP）；独立编译，由 x-background.js 在 background.js 前加载。
 compile(path.join(extCoffeeDir,'geo_debugger.coffee'), 'geo_debugger.js');
+// P3-GEO-02：VPN 同步（公网 IP / 地理定位 / 九步闸门）；独立编译，由 x-background.js 在 background.js 前加载。
+compile(path.join(extCoffeeDir,'vpn_sync.coffee'), 'vpn_sync.js');
 compile(path.join(extCoffeeDir,'background.coffee'), 'background.js');
 compile(path.join(extCoffeeDir,'log_error.coffee'), 'log_error.js');
 
@@ -93,6 +95,9 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     // ---------- 8. UI ----------
     copyFile(path.join(ROOT,'ui/popup.html'), path.join(DIST,'popup/index.html'));
     copyFile(path.join(ROOT,'ui/popup.js'), path.join(DIST,'popup/js/popup.js'));
+    // P3-X01：界面国际化（i18n）字典；选项页加载 js/i18n.js，弹窗加载 popup/js/i18n.js（同一份源码）。
+    copyFile(path.join(ROOT,'ui/i18n.js'), path.join(DIST,'js/i18n.js'));
+    copyFile(path.join(ROOT,'ui/i18n.js'), path.join(DIST,'popup/js/i18n.js'));
     // P1-ZO-10 / P1-ZO-11：右键菜单打开的独立页面（路径与 background_preload 菜单 URL 对齐）
     copyFile(path.join(ROOT,'ui/network.html'), path.join(DIST,'popup/network/index.html'));
     copyFile(path.join(ROOT,'ui/network.js'), path.join(DIST,'popup/network/js/network.js'));
@@ -102,8 +107,17 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     copyFile(path.join(ROOT,'ui/options.js'), path.join(DIST,'options.js'));
     // P2-GEO-04：选项页城市搜索（Nominatim 客户端 + 结果 UI），由 options.html 在 options.js 之前加载
     copyFile(path.join(ROOT,'ui/geospoof-search.js'), path.join(DIST,'geospoof-search.js'));
+    // P3-GEO-09：match 模式的静态时区→语言映射表；内容脚本清单里按顺序先行加载。
+    copyFile(path.join(ROOT,'ui/geospoof-locale-map.js'), path.join(DIST,'geospoof-locale-map.js'));
     copyFile(path.join(ROOT,'ui/geospoof-content.js'), path.join(DIST,'geospoof-content.js'));
-    copyFile(path.join(ROOT,'ui/geospoof-page.js'), path.join(DIST,'geospoof-page.js'));
+    // P3-GEO-09：match 模式静态映射表（内容脚本按清单顺序先于 geospoof-content.js 加载）。
+    copyFile(path.join(ROOT,'ui/geospoof-locale-map.js'), path.join(DIST,'geospoof-locale-map.js'));
+    // P3-GEO-01：精度纯函数模块（background import 与测试直接使用）；页面主世界脚本在构建时内联同一份源码。
+    copyFile(path.join(ROOT,'ui/geospoof-precision.js'), path.join(DIST,'geospoof-precision.js'));
+copyFile(path.join(ROOT,'ui/geospoof-worker-relay.js'), path.join(DIST,'geospoof-worker-relay.js'));
+    fs.writeFileSync(path.join(DIST,'geospoof-page.js'),
+      fs.readFileSync(path.join(ROOT,'ui/geospoof-precision.js'),'utf8') + '\n' +
+      fs.readFileSync(path.join(ROOT,'ui/geospoof-page.js'),'utf8'));
 
     console.log('\nBUILD OK (' + TARGET + ') ->', DIST);
   } catch (e) {

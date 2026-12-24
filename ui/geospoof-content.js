@@ -4,7 +4,7 @@
    把结果交给主世界脚本，并在脚本加载成功后向后台回执注入结果。 */
 (function (root) {
   var DEF = {
-    enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0,
+    enabled: false, lat: 0, lng: 0, accuracy: 45, tzOffset: 0,
     localeEnabled: false, locale: '',
     workerEnabled: true, webrtcEnabled: false, antiFingerprint: true
   };
@@ -41,6 +41,31 @@
     return isFinite(n) ? n : d;
   }
 
+  /* P3-GEO-09：localeMode 三态 off / match / custom。旧数据只有 localeEnabled：
+     true → custom，其余 → off。 */
+  function normalizeLocaleMode(raw) {
+    raw = raw && typeof raw === 'object' ? raw : {};
+    if (raw.localeMode === 'match' || raw.localeMode === 'custom' || raw.localeMode === 'off') return raw.localeMode;
+    return raw.localeEnabled === true ? 'custom' : 'off';
+  }
+
+  /* P3-GEO-09：match 模式的静态映射表（时区 → 语言）。内容脚本由清单按顺序先行加载
+     同世界的 geospoof-locale-map.js；Node 单测里该模块挂在 globalThis 上或直接 require。 */
+  function localeMapApi() {
+    var api = null;
+    try { api = (typeof GeoSpoofLocaleMap !== 'undefined' && GeoSpoofLocaleMap) || null; } catch (e) { api = null; }
+    if (!api && typeof require === 'function') {
+      try { api = require('./geospoof-locale-map.js'); } catch (e) { api = null; }
+    }
+    return api || null;
+  }
+
+  function resolveMatchLocale(cfg) {
+    var api = localeMapApi();
+    if (!api || typeof api.resolveLocale !== 'function') return '';
+    try { return api.resolveLocale({ timezone: cfg.timezone || '', tzOffset: cfg.tzOffset }) || ''; } catch (e) { return ''; }
+  }
+
   function normalize(raw) {
     raw = raw && typeof raw === 'object' ? raw : {};
     var preserve = raw.preserveGeolocationPrompt;
@@ -51,6 +76,8 @@
       accuracy: toNum(raw.accuracy, DEF.accuracy),
       tzOffset: toNum(raw.tzOffset, DEF.tzOffset),
       localeEnabled: raw.localeEnabled === true,
+      localeMode: normalizeLocaleMode(raw),
+      timezone: typeof raw.timezone === 'string' ? raw.timezone.trim() : '',
       locale: typeof raw.locale === 'string' ? raw.locale : '',
       workerEnabled: raw.workerEnabled !== false,
       webrtcEnabled: raw.webrtcEnabled === true,
@@ -60,7 +87,15 @@
       label: typeof raw.label === 'string' ? raw.label : '',
       siteLocationId: typeof raw.siteLocationId === 'string' ? raw.siteLocationId : '',
       /* P2-GEO-01：引擎级时区模式（debuggerModeEnabled）下，页面自行比对引擎时区与载荷时区。 */
-      engineTimezone: raw.engineTimezone === true
+      engineTimezone: raw.engineTimezone === true,
+      /* P3-GEO-01：精度与位置随机化设置透传给页面，由页面按确定性算法解析。
+         未保存过的新字段保持 null/缺省，兼容旧配置与旧测试。 */
+      accuracySetting: raw.accuracySetting && typeof raw.accuracySetting === 'object' ? raw.accuracySetting : null,
+      accuracySeed: toNum(raw.accuracySeed, 0) >>> 0,
+      precisionSeed: toNum(raw.precisionSeed, 0) >>> 0,
+      locationPrecision: raw.locationPrecision && typeof raw.locationPrecision === 'object' ? raw.locationPrecision : null,
+      precisionCadence: typeof raw.precisionCadence === 'string' ? raw.precisionCadence : 'never',
+      precisionSessionId: typeof raw.precisionSessionId === 'string' ? raw.precisionSessionId : ''
     };
   }
 
@@ -519,23 +554,31 @@
 
   /* 纯函数：总开关 → 受限 URL → Filters → 最具体 site location → （逐页变换交给 page.js）。
      任一步不通过返回 null；通过返回规范化后的注入配置。 */
-  function resolveConfig(geo, signals, topUrl) {
+  function resolveConfig(geo, signals, topUrl, runtime) {
     geo = geo && typeof geo === 'object' ? geo : {};
     signals = signals && typeof signals === 'object' ? signals : {};
 
     var preserve = signals.preserveGeolocationPrompt;
     if (preserve == null) preserve = geo.preserveGeolocationPrompt;
 
+    var localeMode = normalizeLocaleMode(signals);
     var cfg = normalize({
       enabled: geo.enabled === true,
       lat: geo.lat, lng: geo.lng, accuracy: geo.accuracy, tzOffset: geo.tzOffset,
-      localeEnabled: signals.localeEnabled === true,
+      localeEnabled: localeMode !== 'off',
+      localeMode: localeMode,
       locale: signals.locale || '',
       workerEnabled: signals.workerEnabled !== false,
       webrtcEnabled: signals.webrtcEnabled === true,
       antiFingerprint: signals.antiFingerprint !== false,
       preserveGeolocationPrompt: preserve === true,
-      engineTimezone: geo.debuggerModeEnabled === true
+      engineTimezone: geo.debuggerModeEnabled === true,
+      accuracySetting: geo.accuracySetting,
+      accuracySeed: geo.accuracySeed,
+      precisionSeed: geo.precisionSeed,
+      locationPrecision: geo.locationPrecision,
+      precisionCadence: geo.precisionCadence,
+      precisionSessionId: runtime && runtime.sessionId != null ? String(runtime.sessionId) : ''
     });
 
     /* ① 总开关：位置伪装或语言伪装任一开启才注入（沿用旧语义）。 */
@@ -547,6 +590,15 @@
     /* ④ 最具体的每站点位置：只替换 location / timezone / label，其余仍为全局值。 */
     var site = pickSiteLocation(geo, topUrl);
     if (site) applySiteLocation(cfg, site);
+    /* ④b P3-GEO-09：match 模式在站点时区应用之后再推语言 —— 每站点位置时区不同，
+       两个站点看到的 navigator.language 也就不同。推不出语言时保持不改写（清空 locale）。 */
+    if (cfg.localeMode === 'match') {
+      var matched = resolveMatchLocale(cfg);
+      cfg.locale = matched || '';
+      cfg.localeEnabled = !!matched;
+      // 推不出语言且位置伪装也关着：整体不激活、不注入。
+      if (!cfg.enabled && !cfg.localeEnabled) return null;
+    }
     /* ⑤ 逐页变换：在 geospoof-page.js 主世界脚本内按 cfg 执行。 */
     return cfg;
   }
@@ -558,6 +610,9 @@
     if (loc.lng != null) { var lng = Number(loc.lng); if (isFinite(lng)) cfg.lng = lng; }
     if (loc.accuracy != null) { var acc = Number(loc.accuracy); if (isFinite(acc)) cfg.accuracy = acc; }
     if (loc.tzOffset != null) { var tz = Number(loc.tzOffset); if (isFinite(tz)) cfg.tzOffset = tz; }
+    var tzName = (typeof loc.timezone === 'string' && loc.timezone.trim()) ? loc.timezone.trim()
+      : ((cand && typeof cand.timezone === 'string' && cand.timezone.trim()) ? cand.timezone.trim() : '');
+    if (tzName) cfg.timezone = tzName;
     cfg.label = typeof loc.label === 'string' ? loc.label : '';
     if (cand && cand.id != null) cfg.siteLocationId = String(cand.id);
     else if (loc.id != null) cfg.siteLocationId = String(loc.id);
@@ -636,6 +691,38 @@
     } catch (e) {}
   }
 
+  /* P3-GEO-04：document_start 立刻给页面装 Worker relay（设置尚未从 storage 到达）。 */
+  function injectWorkerRelay(rt) {
+    try {
+      if (!rt || typeof rt.getURL !== 'function') return false;
+      // 仅真实文档（document_start 时 readyState === 'loading'）才挂中继 <script>；
+      // 精简测试桩没有 readyState 时保持原有注入计数（config + page）不变。
+      if (typeof document.readyState !== 'string') return false;
+      var docEl = document.documentElement || document;
+      if (!docEl || typeof docEl.appendChild !== 'function') return false;
+      var flag = 'data-geospoof-relay-injected';
+      if (typeof docEl.hasAttribute === 'function' && docEl.hasAttribute(flag)) return false;
+      var s = document.createElement('script');
+      s.src = rt.getURL('geospoof-worker-relay.js');
+      s.setAttribute(flag, '1');
+      try { s.async = false; } catch (e) {}
+      s.onload = function () {
+        try { if (s.parentNode && typeof s.parentNode.removeChild === 'function') s.parentNode.removeChild(s); } catch (e) {}
+      };
+      docEl.appendChild(s);
+      return true;
+    } catch (e) { return false; }
+  }
+  function abortWorkerRelay() {
+    try {
+      if (typeof window.dispatchEvent !== 'function') return;
+      var ev = null;
+      try { ev = new CustomEvent('zo-geo-relay-abort'); } catch (e) {}
+      if (!ev && typeof Event === 'function') ev = new Event('zo-geo-relay-abort');
+      if (ev) window.dispatchEvent(ev);
+    } catch (e) {}
+  }
+
   /* 把配置写入 JSON 节点并注入主世界脚本。同一文档只注入一次（data-zeroomega-geo-injected）。
      回执只在脚本 onload 成功且 geoOn（cfg.enabled === true）时发送一次；加载失败不发。 */
   function inject(cfg, rt) {
@@ -676,11 +763,16 @@
       var geo = (items && items.geoSpoof) || {};
       var signals = (items && items.signalSpoof) || {};
       resolveTopUrl(rt, window, location, function (topUrl) {
-        var cfg = resolveConfig(geo, signals, topUrl);
-        if (!cfg) return;
+        var runtime = items && items.geoSpoofPrecision && typeof items.geoSpoofPrecision === 'object' ? items.geoSpoofPrecision : null;
+        var cfg = resolveConfig(geo, signals, topUrl, runtime);
+        if (!cfg) { abortWorkerRelay(); return; }
+        if (cfg.workerEnabled === false) abortWorkerRelay();
         inject(cfg, rt);
       });
     }
+
+    /* 在任何异步 storage 读取之前：先让页面世界的中继接住早创建的 inline Worker。 */
+    try { injectWorkerRelay(rt); } catch (e) {}
 
     /* 直接读 chrome.storage.local：每个页面不再发一条消息，不会把 Service Worker
        反复唤醒。只有 storage 不可用时才回退到消息。 */
@@ -688,7 +780,7 @@
     try { if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) storage = chrome.storage.local; } catch (e) {}
     if (storage) {
       try {
-        storage.get(['geoSpoof', 'signalSpoof'], function (items) {
+        storage.get(['geoSpoof', 'signalSpoof', 'geoSpoofPrecision'], function (items) {
           try {
             if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) return;
           } catch (e) {}
@@ -711,6 +803,8 @@
 
   var api = {
     normalize: normalize,
+    normalizeLocaleMode: normalizeLocaleMode,
+    resolveMatchLocale: resolveMatchLocale,
     isActive: isActive,
     compilePattern: compilePattern,
     clearCompiledPatternCache: clearCompiledPatternCache,
@@ -728,6 +822,8 @@
     extractTopUrl: extractTopUrl,
     resolveTopUrl: resolveTopUrl,
     inject: inject,
+    injectWorkerRelay: injectWorkerRelay,
+    abortWorkerRelay: abortWorkerRelay,
     sendInjected: sendInjected,
     HOST_KIND_RANK: HOST_KIND_RANK,
     MAX_PATTERN_LENGTH: MAX_PATTERN_LENGTH,

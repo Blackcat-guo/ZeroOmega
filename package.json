@@ -17,7 +17,10 @@
     "e2e:spoof": "node tools/e2e/spoof-flow.js",
     "e2e:fresh": "node tools/e2e/fresh-install.js",
     "e2e:geosites": "node tools/e2e/geospoof-sites.js",
-    "e2e:debugger": "node tools/e2e/geo-debugger-flow.js"
+    "e2e:debugger": "node tools/e2e/geo-debugger-flow.js",
+    "e2e:precision": "node tools/e2e/geo-precision-flow.js",
+    "e2e:langmap": "node tools/e2e/geo-language-flow.js",
+    "e2e:badge": "node tools/e2e/badge-flow.js"
   },
   "devDependencies": {
     "browserify": "17.0.0",

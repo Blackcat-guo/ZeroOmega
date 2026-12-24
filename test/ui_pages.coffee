@@ -43,7 +43,7 @@ makeChrome = (opts, tabUrl) ->
       Promise.resolve()
       .then -> opts[request.method].apply(opts, args)
       .then (result) -> respond({result})
-      .catch (error) -> respond({error: {message: error.message, name: error.name}})
+      .catch (error) -> respond({error: {message: error.message, name: error.name, code: error.code, ownerId: error.ownerId}})
   tabs:
     query: (query, respond) -> respond([{url: tabUrl}])
 
@@ -676,7 +676,7 @@ describe 'options P1 UI（代理服务器与规则）', ->
     .then ->
       showPane(dom, 'servers')
       types = (option.value for option in doc.getElementById('profile-type').options)
-      expect(types).to.deep.equal ['FixedProfile', 'PacProfile', 'SwitchProfile', 'VirtualProfile']
+      expect(types).to.deep.equal ['FixedProfile', 'PacProfile', 'SwitchProfile', 'VirtualProfile', 'RuleListProfile']
       doc.getElementById('profile-type').value = 'PacProfile'
       doc.getElementById('profile-type').dispatchEvent(new dom.window.Event('change', {bubbles: true}))
       expect(doc.getElementById('profile-fixed-fields').hidden).to.equal true
@@ -1307,7 +1307,7 @@ describe 'options P2 PAC 脚本（t25）', ->
     doc = dom.window.document
     win = dom.window
     showPane(dom, 'servers')
-    waitFor((-> doc.getElementById('profile-type')?.options.length == 4), '情景模式类型未初始化')
+    waitFor((-> doc.getElementById('profile-type')?.options.length == 5), '情景模式类型未初始化')
     .then ->
       type = doc.getElementById('profile-type')
       type.value = 'PacProfile'
@@ -1486,3 +1486,586 @@ describe 'options P2 PAC 脚本（t25）', ->
       expect(opts._options['+pac-net'].pacScript).to.contain 'DIRECT'
       dom.window.close()
 
+
+  describe 'options P3 每站点位置编辑器 / 告警 / details / onboarding（t22）', ->
+    eachSeries = (items, fn) ->
+      items.reduce ((promise, item) -> promise.then -> fn(item)), Promise.resolve()
+
+    mountWithDialogSpy = (opts, seedOnboarding) ->
+      dom = new JSDOM(readFile('ui/options.html'),
+        url: 'https://example.com/news/1'
+        runScripts: 'outside-only'
+        pretendToBeVisual: true)
+      win = dom.window
+      doc = win.document
+      win.chrome = makeChrome(opts, 'https://example.com/')
+      win.confirm = -> true
+      calls = {showModal: 0, close: 0}
+      proto = win.HTMLDialogElement?.prototype
+      if proto
+        proto.showModal = ->
+          calls.showModal += 1
+          @setAttribute('open', '')
+        proto.close = ->
+          calls.close += 1
+          @removeAttribute('open')
+          @dispatchEvent(new win.Event('close'))
+      if seedOnboarding?
+        win.localStorage.setItem('zeroomega-onboarding', seedOnboarding)
+      win.eval(readFile('ui/options.js'))
+      doc.dispatchEvent(new win.Event('DOMContentLoaded'))
+      {dom, win, doc, calls}
+
+    it 'P3-GEO-06 可视化编辑器：Sites 多 chip + IANA 时区保存、列表/来源/状态、编辑、筛选、删除与文本同步', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'location')
+        click(dom, doc.getElementById('site-loc-add'))
+        expect(doc.getElementById('site-loc-editor').hidden).to.equal false
+        input = doc.getElementById('site-loc-sites-input')
+        input.value = 'twitch.tv, *.example.org'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        input.value = 'geosite:netflix@cn'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        input.value = 'list:https://example.com/list.txt'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        expect(doc.querySelectorAll('#site-loc-chips .site-loc-chip').length).to.equal 4
+        expect(doc.getElementById('site-loc-sites-count').textContent).to.contain '4 / 10'
+        doc.getElementById('site-loc-lat').value = '35.6762'
+        doc.getElementById('site-loc-lng').value = '139.6503'
+        doc.getElementById('site-loc-accuracy').value = '20'
+        doc.getElementById('site-loc-tz-offset').value = '9'
+        doc.getElementById('site-loc-timezone').value = 'Asia/Tokyo'
+        doc.getElementById('site-loc-label').value = 'Tokyo office'
+        click(dom, doc.getElementById('site-loc-save'))
+        waitFor((-> opts.getGeoSpoofConfig().siteLocations.length == 1), '每站点位置未保存')
+      .then ->
+        cfg = opts.getGeoSpoofConfig()
+        loc = cfg.siteLocations[0]
+        expect(loc.patterns).to.deep.equal ['twitch.tv', '*.example.org', 'geosite:netflix@cn', 'list:https://example.com/list.txt']
+        expect(loc.lat).to.equal 35.6762
+        expect(loc.lng).to.equal 139.6503
+        expect(loc.accuracy).to.equal 20
+        expect(loc.tzOffset).to.equal 9
+        expect(loc.timezone).to.equal 'Asia/Tokyo'
+        expect(loc.label).to.equal 'Tokyo office'
+        expect(doc.getElementById('site-loc-editor').hidden).to.equal true
+        expect(doc.getElementById('geo-site-locations').value).to.contain '| Asia/Tokyo'
+        rows = doc.querySelectorAll('#site-loc-list .site-loc-row')
+        expect(rows.length).to.equal 1
+        expect(rows[0].getAttribute('data-source')).to.equal 'srcEntry'
+        expect(rows[0].getAttribute('data-status')).to.equal 'notUsed'
+        expect(rows[0].querySelector('.site-loc-pattern').textContent).to.equal 'twitch.tv'
+        expect(rows[0].querySelector('.site-loc-location').textContent).to.contain 'Tokyo office'
+        expect(rows[0].querySelector('.site-loc-location').textContent).to.contain 'Asia/Tokyo'
+        expect(doc.getElementById('site-loc-main-source').textContent).to.equal '主位置'
+        doc.getElementById('geo-enabled').checked = true
+        doc.getElementById('geo-lat').value = '35.6762'
+        doc.getElementById('geo-lng').value = '139.6503'
+        doc.getElementById('geo-timezone').value = '9'
+        click(dom, doc.getElementById('geo-save'))
+        waitFor((-> opts.getGeoSpoofConfig().enabled == true), '主位置未保存')
+      .then ->
+        rows = doc.querySelectorAll('#site-loc-list .site-loc-row')
+        expect(rows[0].getAttribute('data-status')).to.equal 'statusSite'
+        expect(rows[0].querySelector('.site-loc-status').textContent).to.equal '已生效'
+        expect(doc.getElementById('site-loc-main-status').getAttribute('data-status-key')).to.equal 'statusSite'
+        click(dom, rows[0].querySelector('button[data-action="edit-site-loc"]'))
+        expect(doc.getElementById('site-loc-editor').hidden).to.equal false
+        expect(doc.getElementById('site-loc-timezone').value).to.equal 'Asia/Tokyo'
+        expect(doc.getElementById('site-loc-editor-title').textContent).to.contain 'Tokyo office'
+        doc.getElementById('site-loc-label').value = 'Tokyo 2'
+        click(dom, doc.getElementById('site-loc-save'))
+        waitFor((-> opts.getGeoSpoofConfig().siteLocations[0].label == 'Tokyo 2'), '编辑未保存')
+      .then ->
+        cfg = opts.getGeoSpoofConfig()
+        expect(cfg.siteLocations.length).to.equal 1
+        expect(cfg.siteLocations[0].patterns).to.deep.equal ['twitch.tv', '*.example.org', 'geosite:netflix@cn', 'list:https://example.com/list.txt']
+        expect(cfg.siteLocations[0].timezone).to.equal 'Asia/Tokyo'
+        expect(doc.getElementById('site-loc-list').textContent).to.contain 'Tokyo 2'
+        filter = doc.getElementById('site-loc-filter')
+        filter.value = 'unused'
+        filter.dispatchEvent(new dom.window.Event('change', {bubbles: true}))
+        expect(doc.querySelectorAll('#site-loc-list .site-loc-row').length).to.equal 0
+        expect(doc.getElementById('site-loc-empty').hidden).to.equal false
+        expect(doc.getElementById('site-loc-empty').textContent).to.contain '当前筛选没有匹配'
+        filter.value = 'active'
+        filter.dispatchEvent(new dom.window.Event('change', {bubbles: true}))
+        expect(doc.querySelectorAll('#site-loc-list .site-loc-row').length).to.equal 1
+        filter.value = 'all'
+        filter.dispatchEvent(new dom.window.Event('change', {bubbles: true}))
+        click(dom, doc.querySelector('#site-loc-list button[data-action="delete-site-loc"]'))
+        waitFor((-> opts.getGeoSpoofConfig().siteLocations.length == 0), '删除未生效')
+      .then ->
+        expect(doc.getElementById('geo-site-locations').value).to.equal ''
+        expect(doc.querySelectorAll('#site-loc-list .site-loc-row').length).to.equal 0
+        expect(doc.getElementById('site-loc-empty').hidden).to.equal false
+        expect(doc.getElementById('site-loc-list-status').textContent).to.contain '已删除站点位置'
+        dom.window.close()
+
+    it 'P3-GEO-06 错误码：TOO_MANY_PATTERNS / INVALID_LOCATION / INVALID_PATTERN / PATTERN_IN_USE（ownerId）与 8 码映射', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      win = dom.window
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'location')
+        click(dom, doc.getElementById('site-loc-add'))
+        input = doc.getElementById('site-loc-sites-input')
+        input.value = 's1.test, s2.test, s3.test, s4.test, s5.test, s6.test, s7.test, s8.test, s9.test, s10.test'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        expect(doc.querySelectorAll('#site-loc-chips .site-loc-chip').length).to.equal 10
+        input.value = 's11.test'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        expect(doc.querySelectorAll('#site-loc-chips .site-loc-chip').length).to.equal 10
+        msg = doc.getElementById('site-loc-msg')
+        expect(msg.getAttribute('data-code')).to.equal 'TOO_MANY_PATTERNS'
+        expect(msg.textContent).to.contain '[TOO_MANY_PATTERNS]'
+        click(dom, doc.getElementById('site-loc-save'))
+        expect(msg.getAttribute('data-code')).to.equal 'INVALID_LOCATION'
+        expect(msg.textContent).to.contain '[INVALID_LOCATION]'
+        doc.getElementById('site-loc-lat').value = '35'
+        doc.getElementById('site-loc-lng').value = '139'
+        while doc.querySelector('#site-loc-chips button[data-action="remove-site-chip"]')
+          click(dom, doc.querySelector('#site-loc-chips button[data-action="remove-site-chip"]'))
+        input.value = 'bad host!!'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        click(dom, doc.getElementById('site-loc-save'))
+        waitFor((-> msg.getAttribute('data-code') == 'INVALID_PATTERN'), 'INVALID_PATTERN 未显示')
+      .then ->
+        click(dom, doc.getElementById('site-loc-cancel'))
+        click(dom, doc.getElementById('site-loc-add'))
+        input = doc.getElementById('site-loc-sites-input')
+        input.value = 'dup.example'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        doc.getElementById('site-loc-lat').value = '35.6762'
+        doc.getElementById('site-loc-lng').value = '139.6503'
+        click(dom, doc.getElementById('site-loc-save'))
+        waitFor((-> opts.getGeoSpoofConfig().siteLocations.length == 1), '首条未保存')
+      .then ->
+        click(dom, doc.getElementById('site-loc-add'))
+        input = doc.getElementById('site-loc-sites-input')
+        input.value = 'dup.example'
+        click(dom, doc.getElementById('site-loc-chip-add'))
+        doc.getElementById('site-loc-lat').value = '48.8566'
+        doc.getElementById('site-loc-lng').value = '2.3522'
+        click(dom, doc.getElementById('site-loc-save'))
+        msg = doc.getElementById('site-loc-msg')
+        waitFor((-> msg.getAttribute('data-code') == 'PATTERN_IN_USE'), 'PATTERN_IN_USE 未显示')
+      .then ->
+        msg = doc.getElementById('site-loc-msg')
+        expect(msg.textContent).to.contain '[PATTERN_IN_USE]'
+        expect(msg.textContent).to.contain '占用条目：'
+        expect(msg.getAttribute('data-owner-id').length).to.be.above 0
+        codes = ['INVALID_PATTERN', 'PATTERN_IN_USE', 'AT_CAPACITY', 'TOO_MANY_PATTERNS', 'INVALID_LOCATION', 'TIMEZONE_UNAVAILABLE', 'STORAGE_ERROR', 'SUPERSEDED']
+        eachSeries codes, (code) ->
+          opts.saveSiteLocation = ->
+            err = new Error('stub ' + code + ' ownerId: loc-7')
+            err.name = 'Error'
+            err.code = code
+            err.ownerId = 'loc-7'
+            Promise.reject err
+          click(dom, doc.getElementById('site-loc-save'))
+          waitFor((-> msg.getAttribute('data-code') == code), "错误码 #{code} 未显示")
+          .then ->
+            expect(msg.textContent).to.contain "[#{code}]"
+            if code == 'PATTERN_IN_USE'
+              expect(msg.textContent).to.contain '占用条目：loc-7'
+      .then -> dom.window.close()
+
+    it 'P3-GEO-06 Location 字段复用城市搜索与 Favorites 选择', ->
+      opts = makeOptions()
+      opts._options['geoSpoof'] = {favorites: [{id: 'fav-1', latitude: 48.8566, longitude: 2.3522, label: 'Paris'}]}
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'location')
+        click(dom, doc.getElementById('site-loc-add'))
+        fav = doc.getElementById('site-loc-favorite')
+        expect(fav.options.length).to.equal 2
+        expect(fav.options[1].textContent).to.contain 'Paris'
+        fav.value = 'fav-1'
+        fav.dispatchEvent(new dom.window.Event('change', {bubbles: true}))
+        expect(doc.getElementById('site-loc-lat').value).to.equal '48.856600'
+        expect(doc.getElementById('site-loc-lng').value).to.equal '2.352200'
+        expect(doc.getElementById('site-loc-label').value).to.equal 'Paris'
+        dom.window.GeoSpoofSearch = {
+          createClient: -> {search: (q) -> Promise.resolve([{name: 'Tokyo', displayName: 'Tokyo, Japan', lat: 35.6762, lon: 139.6503}])}
+          errorText: (err) -> String(err?.code or err?.message or '')
+        }
+        doc.getElementById('site-loc-search-input').value = 'Tokyo'
+        click(dom, doc.getElementById('site-loc-search-btn'))
+        waitFor((-> doc.querySelectorAll('#site-loc-search-results button[data-action="pick-site-loc-search"]').length == 1), '城市搜索结果未渲染')
+      .then ->
+        expect(doc.getElementById('site-loc-search-status').textContent).to.contain '找到 1 个结果'
+        click(dom, doc.querySelector('#site-loc-search-results button[data-action="pick-site-loc-search"]'))
+        expect(doc.getElementById('site-loc-lat').value).to.equal '35.676200'
+        expect(doc.getElementById('site-loc-lng').value).to.equal '139.650300'
+        expect(doc.getElementById('site-loc-label').value).to.equal 'Tokyo'
+        expect(doc.getElementById('site-loc-search-status').textContent).to.contain '已填入坐标'
+        dom.window.close()
+
+    it 'P3-GEO-07 main 四项告警：无坐标 / 刷新 / 受限页面 / 注入警告按条件显示', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'location')
+        expect(doc.querySelectorAll('#geo-warnings .geo-warning').length).to.equal 4
+        expect(doc.getElementById('warning-no-location').hidden).to.equal true
+        expect(doc.getElementById('warning-refresh').hidden).to.equal true
+        expect(doc.getElementById('restricted-page-notice').hidden).to.equal false
+        expect(doc.getElementById('injection-warning').hidden).to.equal true
+        doc.getElementById('geo-enabled').checked = true
+        doc.getElementById('geo-lat').value = '0'
+        doc.getElementById('geo-lng').value = '0'
+        click(dom, doc.getElementById('geo-save'))
+        waitFor((-> opts.getGeoSpoofConfig().enabled == true), '启用未保存')
+      .then ->
+        expect(doc.getElementById('warning-no-location').hidden).to.equal false
+        expect(doc.getElementById('warning-refresh').hidden).to.equal false
+        expect(doc.getElementById('warning-no-location').textContent).to.contain '尚未设置位置坐标'
+        doc.getElementById('geo-lat').value = '35.6762'
+        doc.getElementById('geo-lng').value = '139.6503'
+        click(dom, doc.getElementById('geo-save'))
+        waitFor((-> opts.getGeoSpoofConfig().lat == 35.6762), '坐标未保存')
+      .then ->
+        expect(doc.getElementById('warning-no-location').hidden).to.equal true
+        doc.getElementById('geo-scope-mode').value = 'allowlist'
+        doc.getElementById('geo-scope-list').value = ''
+        click(dom, doc.getElementById('geo-save'))
+        waitFor((-> opts.getGeoSpoofConfig().scopeMode == 'allowlist'), '作用范围未保存')
+      .then ->
+        expect(doc.getElementById('injection-warning').hidden).to.equal false
+        expect(doc.getElementById('injection-warning').textContent).to.contain '注入警告'
+        doc.getElementById('geo-scope-list').value = 'example.com'
+        click(dom, doc.getElementById('geo-save'))
+        waitFor((-> opts.getGeoSpoofConfig().scopeList.length == 1), '名单未保存')
+      .then ->
+        expect(doc.getElementById('injection-warning').hidden).to.equal true
+        dom.window.close()
+
+    it 'P3-GEO-07 details 覆盖清单 8 组 71 项 + 状态随开关更新 + settings 三分组', ->
+      opts = makeOptions()
+      dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+      doc = dom.window.document
+      waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+      .then ->
+        showPane(dom, 'signals')
+        groups = doc.querySelectorAll('#geo-coverage-groups details.coverage-group')
+        expect(groups.length).to.equal 8
+        expect(doc.querySelectorAll('#geo-coverage-groups .coverage-items li').length).to.equal 71
+        expect(doc.getElementById('geo-coverage-count').textContent).to.contain '71 / 71 项'
+        total = 0
+        for g in groups
+          total += Number(g.getAttribute('data-count'))
+          expect(g.querySelectorAll('.coverage-items li').length).to.be.above 0
+        expect(total).to.equal 71
+        expect(doc.getElementById('geo-coverage-status-geolocation').textContent).to.equal '总开关关闭'
+        expect(doc.querySelectorAll('#geo-settings-groups .settings-group').length).to.equal 3
+        expect(doc.getElementById('settings-group-what').textContent).to.contain 'What sites see'
+        expect(doc.getElementById('settings-group-advanced').textContent).to.contain 'Advanced'
+        expect(doc.getElementById('settings-group-general').textContent).to.contain 'General'
+        showPane(dom, 'location')
+        doc.getElementById('geo-enabled').checked = true
+        doc.getElementById('geo-lat').value = '35.6762'
+        doc.getElementById('geo-lng').value = '139.6503'
+        click(dom, doc.getElementById('geo-save'))
+        waitFor((-> opts.getGeoSpoofConfig().enabled == true), '启用未保存')
+      .then ->
+        expect(doc.getElementById('geo-coverage-status-geolocation').textContent).to.equal '已启用'
+        expect(doc.getElementById('geo-coverage-status-geolocation').className).to.contain 'ok'
+        expect(doc.getElementById('geo-coverage-status-locale').textContent).to.equal '语言未开启'
+        expect(doc.getElementById('geo-coverage-status-webrtc').textContent).to.equal '未开启'
+        showPane(dom, 'signals')
+        doc.getElementById('locale-enabled').checked = true
+        doc.getElementById('locale-value').value = 'ja-JP'
+        doc.getElementById('webrtc-enabled').checked = true
+        click(dom, doc.getElementById('signals-save'))
+        waitFor((-> opts.getSignalSpoofConfig().localeEnabled == true), '信号未保存')
+      .then ->
+        expect(doc.getElementById('geo-coverage-status-locale').textContent).to.equal '已启用'
+        expect(doc.getElementById('geo-coverage-status-webrtc').textContent).to.equal '已启用'
+        expect(doc.getElementById('geo-coverage-status-workers').textContent).to.equal '已启用'
+        dom.window.close()
+
+    it 'P3-GEO-08 Onboarding：showModal 调用、三步切换、完成持久化、再次打开不弹', ->
+      opts = makeOptions()
+      m = mountWithDialogSpy(opts)
+      waitFor((-> m.calls.showModal == 1), 'showModal 未被调用')
+      .then ->
+        dlg = m.doc.getElementById('onboarding-dialog')
+        expect(m.calls.showModal).to.equal 1
+        expect(dlg.hasAttribute('open')).to.equal true
+        expect(m.doc.getElementById('onboarding-step-1').hidden).to.equal false
+        expect(m.doc.getElementById('onboarding-step-2').hidden).to.equal true
+        expect(m.doc.getElementById('onboarding-prev').hidden).to.equal true
+        expect(m.doc.getElementById('onboarding-done').hidden).to.equal true
+        click(m.dom, m.doc.getElementById('onboarding-next'))
+        expect(m.doc.getElementById('onboarding-step-index').textContent).to.equal '2'
+        expect(m.doc.getElementById('onboarding-step-2').hidden).to.equal false
+        expect(m.doc.getElementById('onboarding-prev').hidden).to.equal false
+        expect(m.doc.getElementById('onboarding-done').hidden).to.equal true
+        click(m.dom, m.doc.getElementById('onboarding-next'))
+        expect(m.doc.getElementById('onboarding-step-index').textContent).to.equal '3'
+        expect(m.doc.getElementById('onboarding-step-3').hidden).to.equal false
+        expect(m.doc.getElementById('onboarding-next').hidden).to.equal true
+        expect(m.doc.getElementById('onboarding-done').hidden).to.equal false
+        click(m.dom, m.doc.getElementById('onboarding-done'))
+        expect(dlg.hasAttribute('open')).to.equal false
+        expect(m.calls.close).to.equal 1
+        saved = JSON.parse(m.win.localStorage.getItem('zeroomega-onboarding'))
+        expect(saved.onboardingCompleted).to.equal true
+        expect(saved.dismissed).to.equal true
+        opts2 = makeOptions()
+        m2 = mountWithDialogSpy(opts2, m.win.localStorage.getItem('zeroomega-onboarding'))
+        waitFor((-> m2.doc.getElementById('geo-coverage-groups').children.length == 8), '第二次初始化未完成')
+        .then ->
+          new Promise (resolve) -> setTimeout(resolve, 120)
+        .then ->
+          expect(m2.calls.showModal).to.equal 0
+          expect(m2.doc.getElementById('onboarding-dialog').hasAttribute('open')).to.equal false
+          m2.dom.window.close()
+          m.dom.window.close()
+
+    it 'P3-GEO-08 Onboarding：跳过与 cancel（Escape 关闭）同样持久化为完成', ->
+      opts = makeOptions()
+      m = mountWithDialogSpy(opts)
+      waitFor((-> m.calls.showModal == 1), 'showModal 未被调用')
+      .then ->
+        click(m.dom, m.doc.getElementById('onboarding-skip'))
+        expect(m.doc.getElementById('onboarding-dialog').hasAttribute('open')).to.equal false
+        saved = JSON.parse(m.win.localStorage.getItem('zeroomega-onboarding'))
+        expect(saved.onboardingCompleted).to.equal true
+        expect(saved.dismissed).to.equal true
+        m.dom.window.close()
+        opts2 = makeOptions()
+        m2 = mountWithDialogSpy(opts2)
+        waitFor((-> m2.calls.showModal == 1), '第二次 showModal 未被调用')
+      .then -> m2 = null; null
+
+    it 'P3-GEO-08 Onboarding：Escape（cancel 事件）关闭也持久化为完成且不再弹出', ->
+      opts = makeOptions()
+      m = mountWithDialogSpy(opts)
+      waitFor((-> m.calls.showModal == 1), 'showModal 未被调用')
+      .then ->
+        ev = new m.win.Event('cancel', {cancelable: true})
+        m.doc.getElementById('onboarding-dialog').dispatchEvent(ev)
+        saved = JSON.parse(m.win.localStorage.getItem('zeroomega-onboarding'))
+        expect(saved.onboardingCompleted).to.equal true
+        expect(saved.dismissed).to.equal true
+        m.dom.window.close()
+        opts2 = makeOptions()
+        m2 = mountWithDialogSpy(opts2, JSON.stringify(saved))
+        waitFor((-> m2.doc.getElementById('geo-coverage-groups').children.length == 8), '第二次初始化未完成')
+        .then ->
+          new Promise (resolve) -> setTimeout(resolve, 120)
+        .then ->
+          expect(m2.calls.showModal).to.equal 0
+          m2.dom.window.close()
+
+describe 'options P3 订阅与同步（t26）', ->
+  it 'P3-ZO-01 RuleListProfile 新建：格式/地址/规则/请求头落盘，空地址+空规则被拦截', ->
+    opts = makeOptions()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    win = dom.window
+    showPane(dom, 'servers')
+    waitFor((-> doc.getElementById('profile-type')?.options.length == 5), '情景模式类型未初始化')
+    .then ->
+      type = doc.getElementById('profile-type')
+      type.value = 'RuleListProfile'
+      type.dispatchEvent(new win.Event('change', {bubbles: true}))
+      expect(doc.getElementById('profile-rulelist-fields').hidden).to.equal false
+      expect(doc.getElementById('profile-format').options.length).to.equal 3
+      expect(doc.getElementById('profile-rulelist-update').disabled).to.equal true
+      expect(doc.getElementById('profile-rulelist-note').textContent).to.contain 'file://'
+      doc.getElementById('profile-name').value = 'rl-ui'
+      doc.getElementById('profile-source-url').value = 'https://example.com/rules.txt'
+      doc.getElementById('profile-format').value = 'AutoProxy'
+      doc.getElementById('profile-rule-text').value = 'example.com PROXY 1.2.3.4:8080'
+      doc.getElementById('profile-headers').value = 'Authorization: Bearer abc'
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> doc.getElementById('profile-msg').textContent.indexOf('已添加 rl-ui') >= 0), 'RuleList 保存提示缺失')
+    .then ->
+      saved = opts._options['+rl-ui']
+      expect(saved.profileType).to.equal 'RuleListProfile'
+      expect(saved.format).to.equal 'AutoProxy'
+      expect(saved.sourceUrl).to.equal 'https://example.com/rules.txt'
+      expect(saved.ruleList).to.contain '1.2.3.4'
+      expect(saved.headers[0].name).to.equal 'Authorization'
+      expect(saved.headers[0].value).to.equal 'Bearer abc'
+      # 空地址 + 空规则：前端拦截
+      type = doc.getElementById('profile-type')
+      type.value = 'RuleListProfile'
+      type.dispatchEvent(new win.Event('change', {bubbles: true}))
+      doc.getElementById('profile-name').value = 'rl-empty'
+      doc.getElementById('profile-source-url').value = ''
+      doc.getElementById('profile-rule-text').value = '   '
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> doc.getElementById('profile-msg').textContent.indexOf('不能同时为空') >= 0), '空 RuleList 未被拦截')
+    .then ->
+      expect(opts._options['+rl-empty']).to.equal undefined
+      # file:// 订阅地址：前端拦截
+      doc.getElementById('profile-name').value = 'rl-file'
+      doc.getElementById('profile-source-url').value = 'file:///tmp/rules.txt'
+      doc.getElementById('profile-rule-text').value = ''
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> doc.getElementById('profile-msg').textContent.indexOf('file://') >= 0), 'file:// 订阅未被拦截')
+    .then ->
+      expect(opts._options['+rl-file']).to.equal undefined
+      dom.window.close()
+
+  it 'P3-ZO-01 编辑 RuleListProfile 并「立即更新」：下载覆盖规则列表、失败保留旧值', ->
+    opts = makeOptions()
+    opts._options['+rl-edit'] =
+      name: 'rl-edit'
+      profileType: 'RuleListProfile'
+      format: 'Switchy'
+      sourceUrl: 'https://old.example/rules.txt'
+      ruleList: 'example.com PROXY 1.1.1.1:80'
+      matchProfileName: 'direct'
+      defaultProfileName: 'direct'
+      revision: 'r1'
+      sha256: 'oldhash'
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    win = dom.window
+    fetched = null
+    showPane(dom, 'servers')
+    waitFor((-> doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="rl-edit"]')), 'RuleList 编辑按钮未渲染')
+    .then ->
+      item = null
+      for li in doc.querySelectorAll('#profile-list .profile-item')
+        item = li if li.querySelector('.pname').textContent == 'rl-edit'
+      expect(item.querySelector('.paddr').textContent).to.contain 'https://old.example/rules.txt'
+      click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="rl-edit"]'))
+      waitFor((-> doc.getElementById('profile-rule-text').value.indexOf('1.1.1.1') >= 0), '编辑未回填规则文本')
+    .then ->
+      expect(doc.getElementById('profile-source-url').value).to.equal 'https://old.example/rules.txt'
+      expect(doc.getElementById('profile-format').value).to.equal 'Switchy'
+      expect(doc.getElementById('profile-rulelist-update').disabled).to.equal false
+      doc.getElementById('profile-rule-text').value = 'example.com PROXY 3.3.3.3:80'
+      doc.getElementById('profile-form').dispatchEvent(new win.Event('submit', {bubbles: true, cancelable: true}))
+      waitFor((-> (opts._options['+rl-edit']?.ruleList or '').indexOf('3.3.3.3') >= 0), '编辑 RuleList 未保存')
+    .then ->
+      expect(doc.getElementById('profile-msg').textContent).to.contain '已更新 rl-edit'
+      # 保存后表单已重置，重新进入编辑态再点「立即更新」
+      click(dom, doc.querySelector('#profile-list button[data-action="edit-profile"][data-name="rl-edit"]'))
+      waitFor((-> doc.getElementById('profile-rulelist-update').disabled == false), '立即更新按钮未启用')
+    .then ->
+      # 立即更新：stub fetchUrl 返回新订阅内容
+      fetched = []
+      opts.fetchUrl = (url, headers, bypass, hints) ->
+        fetched.push {url: url, headers: headers, bypass: bypass}
+        Promise.resolve 'example.org PROXY 5.6.7.8:8080'
+      click(dom, doc.getElementById('profile-rulelist-update'))
+      waitFor((-> (opts._options['+rl-edit']?.ruleList or '').indexOf('5.6.7.8') >= 0), '立即更新未覆盖规则列表')
+    .then ->
+      expect(fetched.length).to.equal 1
+      expect(fetched[0].url).to.equal 'https://old.example/rules.txt'
+      expect(fetched[0].bypass).to.equal true
+      expect(doc.getElementById('profile-rulelist-msg').textContent).to.contain '已更新 rl-edit 的规则列表'
+      # 下载失败：保留旧规则列表并展示分类
+      opts.fetchUrl = -> Promise.reject Object.assign(new Error('404 Not Found'), {name: 'HttpNotFoundError'})
+      click(dom, doc.getElementById('profile-rulelist-update'))
+      waitFor((-> doc.getElementById('profile-rulelist-msg').textContent.indexOf('profileDownloadError_HttpNotFoundError') >= 0), '下载失败未分类展示')
+    .then ->
+      expect(opts._options['+rl-edit'].ruleList).to.contain '5.6.7.8'
+      expect(doc.getElementById('profile-rulelist-msg').textContent).to.contain '已保留原有规则列表'
+      dom.window.close()
+
+  it 'P3-ZO-02 同步区：状态四态、Gist/WebDAV payload 与冲突强制覆盖', ->
+    opts = makeOptions()
+    calls = []
+    syncState = {syncOptions: 'pristine', syncBackendType: '', gistId: '', gistToken: '', syncUsername: '', lastGistCommit: ''}
+    opts.getState = (keys) -> Promise.resolve syncState
+    opts.setOptionsSync = (enabled, args) -> calls.push {enabled: enabled, args: args}; Promise.resolve()
+    opts.resetOptionsSync = (args) -> calls.push {reset: args}; Promise.resolve()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    win = dom.window
+    doc2 = null
+    dom2 = null
+    showPane(dom, 'backup')
+    waitFor((-> doc.getElementById('sync-status')?.textContent.indexOf('未启用') >= 0), '同步状态未渲染')
+    .then ->
+      expect(doc.getElementById('sync-gist-fields').hidden).to.equal false
+      expect(doc.getElementById('sync-webdav-fields').hidden).to.equal true
+      doc.getElementById('sync-gist-id').value = 'gist-1'
+      doc.getElementById('sync-gist-token').value = 'tok-1'
+      click(dom, doc.getElementById('sync-enable'))
+      waitFor((-> calls.length == 1), 'setOptionsSync 未被调用')
+    .then ->
+      expect(calls[0].enabled).to.equal true
+      expect(calls[0].args.gistId).to.equal 'gist-1'
+      expect(calls[0].args.gistToken).to.equal 'tok-1'
+      expect(calls[0].args.syncBackendType).to.equal 'gist'
+      # 切到 WebDAV：字段可见并提交 webdav payload
+      backend = doc.getElementById('sync-backend')
+      backend.value = 'webdav'
+      backend.dispatchEvent(new win.Event('change', {bubbles: true}))
+      expect(doc.getElementById('sync-gist-fields').hidden).to.equal true
+      expect(doc.getElementById('sync-webdav-fields').hidden).to.equal false
+      doc.getElementById('sync-webdav-uri').value = 'https://dav.example.com/omega/'
+      doc.getElementById('sync-webdav-user').value = 'alice'
+      doc.getElementById('sync-webdav-pass').value = 'secret'
+      click(dom, doc.getElementById('sync-enable'))
+      waitFor((-> calls.length == 2), 'WebDAV setOptionsSync 未被调用')
+    .then ->
+      expect(calls[1].args.gistId).to.equal 'https://dav.example.com/omega/'
+      expect(calls[1].args.gistToken).to.equal 'secret'
+      expect(calls[1].args.username).to.equal 'alice'
+      expect(calls[1].args.syncBackendType).to.equal 'webdav'
+      # 冲突态：重新挂载一份冲突状态，显示冲突文案与「强制以本机覆盖远端」
+      dom.window.close()
+      calls.length = 0
+      opts2 = makeOptions()
+      opts2.getState = -> Promise.resolve {syncOptions: 'conflict', syncBackendType: 'gist', gistId: 'gist-1', gistToken: 'tok-1', syncUsername: '', lastGistCommit: ''}
+      opts2.setOptionsSync = (enabled, args) -> calls.push {enabled: enabled, args: args}; Promise.resolve()
+      opts2.resetOptionsSync = (args) -> calls.push {reset: args}; Promise.resolve()
+      dom2 = mount('ui/options.html', 'ui/options.js', makeChrome(opts2, 'https://example.com/'))
+      doc2 = dom2.window.document
+      showPane(dom2, 'backup')
+      waitFor((-> doc2.getElementById('sync-status')?.textContent.indexOf('检测到冲突') >= 0), '冲突态未显示')
+    .then ->
+      expect(doc2.getElementById('sync-force').hidden).to.equal false
+      click(dom2, doc2.getElementById('sync-force'))
+      waitFor((-> calls.length >= 2), '强制覆盖未调用 reset+set')
+    .then ->
+      expect(calls[0].reset.gistId).to.equal 'gist-1'
+      # reset 清空远端后状态回到 pristine，再以本机配置 init 推送（无需 force）
+      expect(calls[1].enabled).to.equal true
+      expect(calls[1].args.gistId).to.equal 'gist-1'
+      expect(calls[1].args.syncBackendType).to.equal 'gist'
+      dom2.window.close()
+
+  it 'P3-ZO-02 同步区：关闭同步与重置同步二次确认', ->
+    opts = makeOptions()
+    calls = []
+    opts.getState = -> Promise.resolve {syncOptions: 'sync', syncBackendType: 'gist', gistId: 'gist-9', gistToken: 'tok', syncUsername: '', lastGistCommit: 'c1'}
+    opts.setOptionsSync = (enabled, args) -> calls.push {enabled: enabled, args: args}; Promise.resolve()
+    opts.resetOptionsSync = (args) -> calls.push {reset: args}; Promise.resolve()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    showPane(dom, 'backup')
+    waitFor((-> doc.getElementById('sync-status')?.textContent.indexOf('同步已启用') >= 0), '同步已启用状态未渲染')
+    .then ->
+      expect(doc.getElementById('sync-status').textContent).to.contain '最近提交 c1'
+      click(dom, doc.getElementById('sync-disable'))
+      waitFor((-> calls.length == 1), '关闭同步未调用')
+    .then ->
+      expect(calls[0].enabled).to.equal false
+      click(dom, doc.getElementById('sync-reset'))
+      waitFor((-> calls.length == 2), '重置同步未调用')
+    .then ->
+      expect(calls[1].reset.gistId).to.equal 'gist-9'
+      expect(calls[1].reset.syncBackendType).to.equal 'gist'
+      expect(doc.getElementById('sync-msg').textContent).to.contain '已重置同步'
+      dom.window.close()

@@ -53,7 +53,8 @@
     "debugger"
   ],
   "optional_permissions": [
-    "webNavigation"
+    "webNavigation",
+    "idle"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -64,6 +65,7 @@
         "<all_urls>"
       ],
       "js": [
+        "geospoof-locale-map.js",
         "geospoof-content.js"
       ],
       "run_at": "document_start",
@@ -74,7 +76,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "geospoof-page.js"
+        "geospoof-page.js",
+        "geospoof-worker-relay.js"
       ],
       "matches": [
         "<all_urls>"

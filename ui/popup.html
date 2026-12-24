@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>站点代理</title>
+<title data-i18n="popup_title">站点代理</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -358,7 +358,7 @@
 </head>
 <body>
   <header>
-    <h1>站点代理</h1>
+    <h1 data-i18n="popup_title">站点代理</h1>
     <p><span id="site-host" class="host">读取中…</span><span id="site-path" class="path"></span></p>
   </header>
   <main>
@@ -366,20 +366,20 @@
     <section id="not-controllable" class="banner" role="alert" hidden>
       <p id="not-controllable-text" class="banner-text"></p>
       <details id="not-controllable-details" class="banner-details">
-        <summary>查看详情</summary>
+        <summary data-i18n="popup_details">查看详情</summary>
         <p id="not-controllable-detail"></p>
         <p id="not-controllable-upgrade" hidden></p>
       </details>
       <button id="manage-extensions" class="link" type="button">管理扩展</button>
     </section>
-    <section id="unsupported" class="notice" hidden>当前页面不支持站点代理，仅对 http / https 网站生效。</section>
+    <section id="unsupported" class="notice" hidden data-i18n="popup_unsupported">当前页面不支持站点代理，仅对 http / https 网站生效。</section>
     <!-- P1-ZO-09：外部配置区块（仅 externalProfile 存在且允许展示时显示） -->
     <section id="external-profile" class="notice external" hidden>
       <div class="external-head">
         <span id="external-profile-label" class="external-label"></span>
         <strong id="external-profile-name" class="external-name"></strong>
       </div>
-      <p class="hint">当前代理设置由外部程序或扩展控制，未保存在 ZeroOmega 的情景模式中。</p>
+      <p class="hint" data-i18n="popup_externalHint">当前代理设置由外部程序或扩展控制，未保存在 ZeroOmega 的情景模式中。</p>
     </section>
     <!-- P1-ZO-10：加载失败资源提示（仅 http(s) 页面且存在失败请求时显示） -->
     <section id="request-error" class="banner request-error" role="alert" hidden>
@@ -394,34 +394,34 @@
     </section>
     <section id="workspace" hidden>
       <div class="card">
-        <div class="card-head">为当前站点指定代理</div>
-        <label class="field" for="profile"><span>代理</span>
+        <div class="card-head" data-i18n="popup_headingProxy">为当前站点指定代理</div>
+        <label class="field" for="profile"><span data-i18n="popup_labelProxy">代理</span>
           <div class="select"><select id="profile"></select></div>
         </label>
         <label class="switch">
           <input type="checkbox" id="cover-subdomain">
           <span class="track" aria-hidden="true"></span>
-          <span class="switch-text">包含子域名 <code id="subdomain-hint">*.example.com</code></span>
+          <span class="switch-text"><span data-i18n="popup_coverSubdomain">包含子域名</span> <code id="subdomain-hint">*.example.com</code></span>
         </label>
-        <label class="field" for="paths"><span>子路径（可选）</span>
+        <label class="field" for="paths"><span data-i18n="popup_pathsLabel">子路径（可选）</span>
           <input id="paths" type="text" autocomplete="off" spellcheck="false" placeholder="/news/*, /docs/*">
         </label>
-        <p class="hint">留空表示站点全部路径；多个路径用逗号分隔，<code>*</code> 匹配任意段。</p>
-        <button id="add" class="primary" type="button">添加站点代理</button>
+        <p class="hint" data-i18n-html="popup_pathsHint">留空表示站点全部路径；多个路径用逗号分隔，<code>*</code> 匹配任意段。</p>
+        <button id="add" class="primary" type="button" data-i18n="popup_addSiteProxy">添加站点代理</button>
       </div>
-      <div class="section-head"><h2>本站点规则</h2><span id="count" class="muted"></span></div>
+      <div class="section-head"><h2 data-i18n="popup_siteRules">本站点规则</h2><span id="count" class="muted"></span></div>
       <ul id="rules" class="rules"></ul>
-      <p id="empty" class="empty muted">还没有针对本站点配置代理。</p>
+      <p id="empty" class="empty muted" data-i18n="popup_empty">还没有针对本站点配置代理。</p>
     </section>
     <!-- P1-ZO-11：本站点临时规则（仅 http(s) 页面显示） -->
     <section id="temp-rule" class="card temp-rule" hidden>
-      <div class="card-head">本站点临时规则</div>
-      <p class="hint">临时规则仅在本次浏览器会话内生效，重启浏览器后自动清除；适合临时为某个站点指定代理。</p>
+      <div class="card-head" data-i18n="popup_tempHeading">本站点临时规则</div>
+      <p class="hint" data-i18n="popup_tempHint">临时规则仅在本次浏览器会话内生效，重启浏览器后自动清除；适合临时为某个站点指定代理。</p>
       <div class="temp-current">
         <span id="temp-rule-current-label" class="external-label">当前临时规则：</span>
         <strong id="temp-rule-profile" class="temp-name muted">未设置</strong>
       </div>
-      <label class="field" for="temp-rule-target"><span>代理</span>
+      <label class="field" for="temp-rule-target"><span data-i18n="popup_labelProxy">代理</span>
         <div class="select"><select id="temp-rule-target"></select></div>
       </label>
       <div class="temp-actions">
@@ -431,27 +431,28 @@
     </section>
     <!-- P1-ZO-09：加入自动切换（仅 http(s) 页面显示） -->
     <section id="auto-switch" class="card" hidden>
-      <div class="card-head">加入自动切换</div>
-      <label class="field" for="add-condition-target"><span>目标情景模式</span>
+      <div class="card-head" data-i18n="popup_autoSwitchHeading">加入自动切换</div>
+      <label class="field" for="add-condition-target"><span data-i18n="popup_targetProfile">目标情景模式</span>
         <div class="select"><select id="add-condition-target"></select></div>
       </label>
-      <p class="hint">将当前站点（<code id="condition-pattern">*.example.com</code>）加入当前自动切换情景模式的规则。</p>
-      <button id="add-condition" class="secondary" type="button">加入自动切换</button>
+      <p class="hint"><span data-i18n="popup_autoSwitchHintBefore">将当前站点（</span><code id="condition-pattern">*.example.com</code><span data-i18n="popup_autoSwitchHintAfter">）加入当前自动切换情景模式的规则。</span></p>
+      <button id="add-condition" class="secondary" type="button" data-i18n="popup_addConditionButton">加入自动切换</button>
       <p id="add-condition-hint" class="hint warn" hidden></p>
     </section>
     <p id="toast" class="toast" hidden></p>
   </main>
   <footer>
-    <button id="open-options" class="link" type="button">管理全部站点代理 →</button>
+    <button id="open-options" class="link" type="button" data-i18n="popup_manageAll">管理全部站点代理 →</button>
     <div class="footer-actions">
-      <button id="export-log" class="link subtle" type="button">导出日志</button>
-      <button id="report-issue" class="link subtle" type="button">反馈问题</button>
-      <button id="reload-extension" class="link subtle" type="button">重启插件</button>
+      <button id="export-log" class="link subtle" type="button" data-i18n="popup_exportLog">导出日志</button>
+      <button id="report-issue" class="link subtle" type="button" data-i18n="popup_reportIssue">反馈问题</button>
+      <button id="reload-extension" class="link subtle" type="button" data-i18n="popup_reloadExtension">重启插件</button>
     </div>
   </footer>
   <!-- OmegaDebug 复用右键菜单函数所需的全局依赖（导出日志 / 反馈问题） -->
   <script src="../lib/zero-dependencies/idb-keyval/idb-keyval.js"></script>
   <script src="../js/omega_debug.js"></script>
+  <script src="js/i18n.js"></script>
   <script src="js/popup.js"></script>
 </body>
 </html>

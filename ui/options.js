@@ -18,6 +18,11 @@
     savingProfile: false,
     pacMeta: {},
     pacUpdating: false,
+    ruleListUpdating: false,
+    ruleListMeta: {},
+    downloadInterval: 1440,
+    syncState: {},
+    syncBusy: false,
     switchBusy: false,
     switchProfiles: [],
     generalSettings: {},
@@ -27,20 +32,72 @@
     renameDraft: null,
     geoSpoof: null,
     signals: null,
-    pane: 'general'
+    // P3-GEO-06：每站点位置可视化编辑器状态（独立于主表单；文本 textarea 仍为兼容输入）。
+    siteLocEditor: null,
+    siteLocFilter: 'all',
+    siteLocSearchBusy: false,
+    siteLocSaving: false,
+    geoSpoofLoaded: false,
+    geoNeedsRefresh: false,
+    pane: 'general',
+    // P3-X01：界面语言设置（'' = 跟随浏览器）与解析后的生效 locale。
+    uiLanguage: '',
+    uiLocale: 'zh_CN'
   };
 
   // 选项页支持编辑的情景模式类型（与后台 IMPORTABLE_PROFILE_TYPES 对齐）。
-  var PROFILE_TYPES = ['FixedProfile', 'PacProfile', 'SwitchProfile', 'VirtualProfile'];
+  var PROFILE_TYPES = ['FixedProfile', 'PacProfile', 'SwitchProfile', 'VirtualProfile', 'RuleListProfile'];
   var PROTOCOLS = ['http', 'https', 'ftp'];
   var PROTOCOL_LABELS = { http: 'HTTP', https: 'HTTPS', ftp: 'FTP' };
 
   function $(id) { return doc.getElementById(id); }
 
+  // ---- P3-X01：界面国际化（ui/i18n.js） ----
+  function i18nLib() {
+    return (typeof window !== 'undefined' && (window.ZeroOmegaI18n || window.OmegaI18n)) || null;
+  }
+
+  function browserLanguage() {
+    try {
+      var nav = window.navigator || {};
+      return nav.language || (nav.languages && nav.languages[0]) || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // 取词辅助：未加载 i18n 模块时回退到调用方给出的中文原文。
+  function tr(key, params) {
+    var lib = i18nLib();
+    if (!lib) return '';
+    var text = lib.t(key, state.uiLocale, params);
+    return text === key ? '' : text;
+  }
+
+  // 应用界面语言：setting 为空时按浏览器语言解析；静态文案改写 data-i18n 节点。
+  function applyUiLanguage(setting) {
+    var lib = i18nLib();
+    state.uiLanguage = typeof setting === 'string' ? setting : '';
+    if (!lib) return state.uiLocale;
+    var locale = lib.resolveLanguage(state.uiLanguage, browserLanguage());
+    state.uiLocale = locale;
+    lib.apply(doc, locale);
+    return locale;
+  }
+  window.OmegaUiLanguage = {
+    apply: applyUiLanguage,
+    current: function () { return state.uiLocale; },
+    setting: function () { return state.uiLanguage; }
+  };
+
   function toError(payload) {
     var message = (payload && (payload.message || payload.reason)) || '操作失败';
     var error = new Error(message);
     if (payload && payload.name) error.name = payload.name;
+    // P3-GEO-06：结构化错误码与 ownerId（background encodeError 透传 code / ownerId；t27 同时把 name 设为错误码兜底）。
+    if (payload && payload.code) error.code = payload.code;
+    if (payload && payload.ownerId != null) error.ownerId = payload.ownerId;
+    if (!error.code && payload && payload.name && /^[A-Z][A-Z0-9_]+$/.test(payload.name)) error.code = payload.name;
     return error;
   }
 
@@ -504,7 +561,12 @@
 
   // 默认/兜底目标下拉：列出当前全部情景模式，可排除正在编辑的自己（避免自引用）。
   function fillTargetOptions(preferred, excludeName) {
-    var select = $('profile-target');
+    fillProfileSelectById('profile-target', preferred, excludeName);
+  }
+
+  // 通用情景模式下拉（RuleList 的「命中时使用 / 兜底时使用」复用）。
+  function fillProfileSelectById(selectId, preferred, excludeName) {
+    var select = $(selectId);
     if (!select) return;
     select.textContent = '';
     var names = [];
@@ -572,6 +634,11 @@
         addr.textContent = '自动切换 · 兜底 ' + (profile.defaultProfileName || 'direct');
       } else if (profile.profileType === 'VirtualProfile') {
         addr.textContent = '虚拟代理 → ' + (profile.defaultProfileName || 'direct');
+      } else if (profile.profileType === 'RuleListProfile') {
+        var rlMeta = state.ruleListMeta && state.ruleListMeta[profile.name];
+        var rlFormat = profile.format || (rlMeta && rlMeta.format) || 'Switchy';
+        var rlUrl = profile.sourceUrl || (rlMeta && rlMeta.sourceUrl) || '';
+        addr.textContent = '规则列表 · ' + rlFormat + (rlUrl ? ' · ' + rlUrl : ' · 本地规则');
       } else {
         addr.textContent = profile.profileType;
       }
@@ -695,13 +762,27 @@
 
   async function loadPacMeta() {
     var meta = {};
+    var ruleMeta = {};
     try {
       var all = await send('getAll');
+      if (all && typeof all['-downloadInterval'] === 'number') state.downloadInterval = all['-downloadInterval'];
       Object.keys(all || {}).forEach(function (key) {
         var raw = all[key];
-        if (!raw || raw.profileType !== 'PacProfile') return;
+        if (!raw || typeof raw !== 'object') return;
         var name = key.charAt(0) === '+' ? key.slice(1) : raw.name;
         if (!name) return;
+        if (raw.profileType === 'RuleListProfile') {
+          ruleMeta[name] = {
+            format: typeof raw.format === 'string' ? raw.format : 'Switchy',
+            sourceUrl: typeof raw.sourceUrl === 'string' ? raw.sourceUrl : '',
+            ruleList: typeof raw.ruleList === 'string' ? raw.ruleList : '',
+            matchProfileName: typeof raw.matchProfileName === 'string' ? raw.matchProfileName : 'direct',
+            defaultProfileName: typeof raw.defaultProfileName === 'string' ? raw.defaultProfileName : 'direct',
+            headers: Array.isArray(raw.headers) ? raw.headers : []
+          };
+          return;
+        }
+        if (raw.profileType !== 'PacProfile') return;
         meta[name] = {
           pacUrl: typeof raw.pacUrl === 'string' ? raw.pacUrl : '',
           pacScript: typeof raw.pacScript === 'string' ? raw.pacScript : ''
@@ -709,6 +790,7 @@
       });
     } catch (error) { /* 读取不到元数据时列表退回通用文案 */ }
     state.pacMeta = meta;
+    state.ruleListMeta = ruleMeta;
   }
 
   async function reloadProfiles() {
@@ -1189,8 +1271,10 @@
     var isPac = type === 'PacProfile';
     var isSwitch = type === 'SwitchProfile';
     var isVirtual = type === 'VirtualProfile';
+    var isRuleList = type === 'RuleListProfile';
     $('profile-fixed-fields').hidden = !isFixed;
     $('profile-pac-fields').hidden = !isPac;
+    if ($('profile-rulelist-fields')) $('profile-rulelist-fields').hidden = !isRuleList;
     $('profile-per-protocol').hidden = !isFixed;
     $('profile-auth-fields').hidden = !isFixed;
     $('profile-target-fields').hidden = !(isSwitch || isVirtual);
@@ -1222,6 +1306,17 @@
         ? '从上方 PAC 地址重新下载脚本（下载失败时保留原有脚本）'
         : (isPac && state.editingProfile ? '正在更新…' : '保存 PAC 情景模式后可用');
     }
+    if ($('profile-rulelist-update')) {
+      var rlEditable = !!(isRuleList && state.editingProfile && !state.ruleListUpdating);
+      $('profile-rulelist-update').disabled = !rlEditable;
+      $('profile-rulelist-update').title = rlEditable
+        ? '从订阅地址重新下载规则列表（下载失败时保留原有规则）'
+        : (isRuleList && state.editingProfile ? '正在更新…' : '保存规则列表情景模式后可用');
+    }
+    if (isRuleList) {
+      fillProfileSelectById('profile-match-profile', $('profile-match-profile') ? $('profile-match-profile').value || 'direct' : 'direct', state.editingProfile);
+      fillProfileSelectById('profile-default-profile', $('profile-default-profile') ? $('profile-default-profile').value || 'direct' : 'direct', state.editingProfile);
+    }
     if (isSwitch || isVirtual) {
       fillTargetOptions(state.pendingTarget || $('profile-target').value || 'direct', state.editingProfile);
     }
@@ -1242,6 +1337,14 @@
     if ($('profile-pac-script')) $('profile-pac-script').value = '';
     state.pacUpdating = false;
     setStatus('profile-pac-msg', '', '');
+    state.ruleListUpdating = false;
+    if ($('profile-source-url')) $('profile-source-url').value = '';
+    if ($('profile-format')) $('profile-format').value = 'Switchy';
+    if ($('profile-rule-text')) $('profile-rule-text').value = '';
+    if ($('profile-headers')) $('profile-headers').value = '';
+    if ($('profile-match-profile')) $('profile-match-profile').value = 'direct';
+    if ($('profile-default-profile')) $('profile-default-profile').value = 'direct';
+    setStatus('profile-rulelist-msg', '', '');
     setProtocolRows(null);
     $('profile-auth-user').value = '';
     $('profile-auth-pass').value = '';
@@ -1287,6 +1390,31 @@
           $('profile-pac-script').value = raw.pacScript;
         }
       } catch (error) { /* 读取不到字段时留空即可 */ }
+    } else if (type === 'RuleListProfile') {
+      if ($('profile-source-url')) $('profile-source-url').value = profile.sourceUrl || '';
+      if ($('profile-format')) $('profile-format').value = profile.format || 'Switchy';
+      if ($('profile-rule-text')) $('profile-rule-text').value = '';
+      if ($('profile-headers')) $('profile-headers').value = '';
+      if ($('profile-match-profile')) $('profile-match-profile').value = profile.matchProfileName || 'direct';
+      if ($('profile-default-profile')) $('profile-default-profile').value = profile.defaultProfileName || 'direct';
+      setStatus('profile-rulelist-msg', '', '');
+      try {
+        var allRule = await send('getAll');
+        if (state.editingProfile !== name) return;
+        var rawRule = allRule && allRule['+' + name];
+        if (rawRule) {
+          if (typeof rawRule.sourceUrl === 'string' && $('profile-source-url')) $('profile-source-url').value = rawRule.sourceUrl;
+          if (typeof rawRule.format === 'string' && $('profile-format')) $('profile-format').value = rawRule.format;
+          if (typeof rawRule.ruleList === 'string' && $('profile-rule-text')) $('profile-rule-text').value = rawRule.ruleList;
+          if (Array.isArray(rawRule.headers) && $('profile-headers')) {
+            $('profile-headers').value = rawRule.headers.map(function (h) {
+              return (h && h.name ? h.name + ': ' + (h.value || '') : '');
+            }).filter(function (line) { return line; }).join('\n');
+          }
+          if (typeof rawRule.matchProfileName === 'string' && $('profile-match-profile')) $('profile-match-profile').value = rawRule.matchProfileName;
+          if (typeof rawRule.defaultProfileName === 'string' && $('profile-default-profile')) $('profile-default-profile').value = rawRule.defaultProfileName;
+        }
+      } catch (error) { /* 读取不到字段时退回列表条目已有信息 */ }
     } else if (type === 'SwitchProfile' || type === 'VirtualProfile') {
       state.pendingTarget = profile.defaultProfileName || 'direct';
     }
@@ -1418,6 +1546,154 @@
     }
   }
 
+  // ---- P3-ZO-01：RuleListProfile 订阅与规则列表 ----
+  var RULE_LIST_FORMATS = ['Switchy', 'AutoProxy', 'Omega'];
+
+  function parseRuleHeaders(text) {
+    var headers = [];
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i += 1) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var idx = line.indexOf(':');
+      if (idx <= 0) return { error: '第 ' + (i + 1) + ' 行请求头格式应为 Name: Value', headers: [] };
+      var hName = line.slice(0, idx).trim();
+      if (/[\r\n]/.test(hName)) return { error: '第 ' + (i + 1) + ' 行请求头名称不合法', headers: [] };
+      headers.push({ name: hName, value: line.slice(idx + 1).trim() });
+    }
+    return { error: '', headers: headers };
+  }
+
+  function readRuleListForm() {
+    var sourceUrl = String($('profile-source-url') ? $('profile-source-url').value : '').trim();
+    var format = $('profile-format') ? $('profile-format').value : 'Switchy';
+    if (RULE_LIST_FORMATS.indexOf(format) < 0) format = 'Switchy';
+    var ruleText = String($('profile-rule-text') ? $('profile-rule-text').value : '');
+    var parsed = parseRuleHeaders($('profile-headers') ? $('profile-headers').value : '');
+    return {
+      sourceUrl: sourceUrl,
+      format: format,
+      ruleText: ruleText,
+      matchProfileName: $('profile-match-profile') ? ($('profile-match-profile').value || 'direct') : 'direct',
+      defaultProfileName: $('profile-default-profile') ? ($('profile-default-profile').value || 'direct') : 'direct',
+      headers: parsed.headers,
+      headersError: parsed.error
+    };
+  }
+
+  function validateRuleListForm(form) {
+    if (/^file:/i.test(form.sourceUrl)) {
+      return '订阅地址不可用：file:// 地址不受支持，请改用 http/https 地址或直接粘贴规则文本';
+    }
+    if (form.sourceUrl && !/^https?:\/\/\S+$/i.test(form.sourceUrl)) {
+      return '订阅地址需为 http/https URL（例如 https://example.com/rules.txt）';
+    }
+    if (!form.sourceUrl && !form.ruleText.trim()) {
+      return '订阅地址与规则文本不能同时为空：请填写订阅地址或粘贴规则列表';
+    }
+    if (form.headersError) return form.headersError;
+    if (RULE_LIST_FORMATS.indexOf(form.format) < 0) return '规则列表格式仅支持 Switchy / AutoProxy / Omega';
+    return '';
+  }
+
+  function formatRuleListDownloadError(error) {
+    var info = classifyPacDownloadError(error);
+    return '下载失败：' + info.label + '（' + info.key + '）' + (info.message ? ' — ' + info.message : '') + '；已保留原有规则列表';
+  }
+
+  function ruleListFromResults(results, name) {
+    if (!results) return null;
+    var key = '+' + name;
+    var cand = results[key] || null;
+    if (!cand) {
+      Object.keys(results).forEach(function (k) {
+        var v = results[k];
+        if (!cand && v && v.profileType === 'RuleListProfile' && v.name === name) cand = v;
+      });
+    }
+    if (!cand || cand instanceof Error || cand._error === 'error') return null;
+    return cand.profileType === 'RuleListProfile' ? cand : null;
+  }
+
+  async function updateRuleListProfile() {
+    var editing = state.editingProfile;
+    if (!editing || state.ruleListUpdating) return;
+    if (currentFormType() !== 'RuleListProfile') return;
+    var form = readRuleListForm();
+    if (!form.sourceUrl) {
+      setStatus('profile-rulelist-msg', '请先填写订阅地址（http/https URL）', 'err');
+      if ($('profile-source-url')) $('profile-source-url').focus();
+      return;
+    }
+    var problem = validateRuleListForm(form);
+    if (problem) {
+      setStatus('profile-rulelist-msg', problem, 'err');
+      if ($('profile-source-url')) $('profile-source-url').focus();
+      return;
+    }
+    state.ruleListUpdating = true;
+    syncProfileTypeFields();
+    setStatus('profile-rulelist-msg', '正在下载规则列表…', '');
+    try {
+      // 先把表单当前内容落盘，保证「更新」针对的是用户刚填写的地址与选项；
+      // 表单没有变化时跳过写入，避免无谓推进 revision。
+      var cfg = {
+        format: form.format,
+        ruleText: form.ruleText,
+        sourceUrl: form.sourceUrl,
+        matchProfileName: form.matchProfileName,
+        defaultProfileName: form.defaultProfileName,
+        headers: form.headers
+      };
+      var stored = state.ruleListMeta && state.ruleListMeta[editing];
+      var unchanged = !!stored && stored.sourceUrl === form.sourceUrl && stored.format === form.format &&
+        stored.ruleList === form.ruleText && (stored.matchProfileName || 'direct') === form.matchProfileName &&
+        (stored.defaultProfileName || 'direct') === form.defaultProfileName &&
+        JSON.stringify(stored.headers || []) === JSON.stringify(form.headers);
+      if (!unchanged) await send('updateProfileRuleList', editing, cfg);
+      var results = await send('updateProfile', editing, true);
+      var error = firstUpdateError(results);
+      if (error) {
+        setStatus('profile-rulelist-msg', formatRuleListDownloadError(error), 'err');
+        await reloadProfiles();
+        return;
+      }
+      var updated = ruleListFromResults(results, editing);
+      if (updated) {
+        if (typeof updated.ruleList === 'string' && $('profile-rule-text')) $('profile-rule-text').value = updated.ruleList;
+        if (typeof updated.sourceUrl === 'string' && $('profile-source-url')) $('profile-source-url').value = updated.sourceUrl;
+        if (typeof updated.format === 'string' && $('profile-format')) $('profile-format').value = updated.format;
+      }
+      await reloadProfiles();
+      setStatus('profile-rulelist-msg', '已更新 ' + editing + ' 的规则列表', 'ok');
+    } catch (error) {
+      setStatus('profile-rulelist-msg', formatRuleListDownloadError(error), 'err');
+    } finally {
+      state.ruleListUpdating = false;
+      syncProfileTypeFields();
+    }
+  }
+
+  async function saveProfileDownloadInterval() {
+    var input = $('profile-download-interval');
+    if (!input) return;
+    var minutes = Number(input.value);
+    if (!isFinite(minutes) || minutes < 0 || Math.floor(minutes) !== minutes || minutes > 10080) {
+      input.value = String(state.downloadInterval);
+      setStatus('profile-rulelist-msg', '定时更新周期需为 0 ~ 10080 的整数分钟', 'err');
+      return;
+    }
+    if (minutes === state.downloadInterval) return;
+    try {
+      await send('setGeneralSettings', { downloadInterval: minutes });
+      state.downloadInterval = minutes;
+      setStatus('profile-rulelist-msg', minutes === 0 ? '已关闭自动更新（0 分钟）' : '定时更新周期已设为 ' + minutes + ' 分钟', 'ok');
+    } catch (error) {
+      input.value = String(state.downloadInterval);
+      setStatus('profile-rulelist-msg', error.message || '保存更新周期失败', 'err');
+    }
+  }
+
   async function saveProfile(event) {
     event.preventDefault();
     if (state.savingProfile) return;
@@ -1431,6 +1707,7 @@
     var extra = {};
     var pacUrl = '';
     var pacScript = '';
+    var ruleForm = null;
     var target = '';
 
     if (!name) { setStatus('profile-msg', '请填写代理名称', 'err'); $('profile-name').focus(); return; }
@@ -1485,6 +1762,14 @@
         $('profile-pac-url').focus();
         return;
       }
+    } else if (type === 'RuleListProfile') {
+      ruleForm = readRuleListForm();
+      var ruleProblem = validateRuleListForm(ruleForm);
+      if (ruleProblem) {
+        setStatus('profile-msg', ruleProblem, 'err');
+        if ($('profile-source-url')) $('profile-source-url').focus();
+        return;
+      }
     } else if (type === 'SwitchProfile' || type === 'VirtualProfile') {
       target = $('profile-target').value;
       if (!target) {
@@ -1518,6 +1803,16 @@
         } else if (type === 'VirtualProfile') {
           await send('updateProfileVirtual', finalName, { defaultProfileName: target });
           if (color) await send('setProfileColor', finalName, color);
+        } else if (type === 'RuleListProfile') {
+          await send('updateProfileRuleList', finalName, {
+            format: ruleForm.format,
+            ruleText: ruleForm.ruleText,
+            sourceUrl: ruleForm.sourceUrl,
+            matchProfileName: ruleForm.matchProfileName,
+            defaultProfileName: ruleForm.defaultProfileName,
+            headers: ruleForm.headers
+          });
+          if (color) await send('setProfileColor', finalName, color);
         }
       } else if (type === 'FixedProfile') {
         var payload = {
@@ -1550,6 +1845,19 @@
         var vPayload = { name: finalName, profileType: 'VirtualProfile', defaultProfileName: target };
         if (color) vPayload.color = color;
         await send('addProfile', vPayload);
+      } else if (type === 'RuleListProfile') {
+        var rlPayload = {
+          name: finalName,
+          profileType: 'RuleListProfile',
+          format: ruleForm.format,
+          sourceUrl: ruleForm.sourceUrl,
+          ruleList: ruleForm.ruleText,
+          matchProfileName: ruleForm.matchProfileName,
+          defaultProfileName: ruleForm.defaultProfileName,
+          headers: ruleForm.headers
+        };
+        if (color) rlPayload.color = color;
+        await send('addProfile', rlPayload);
       }
       if (editing && name !== editing) await reloadRules();
       await reloadProfiles();
@@ -1762,11 +2070,13 @@
     try {
       var gs = (await send('getGeneralSettings')) || {};
       state.generalSettings = gs;
+      if ($('ui-language')) $('ui-language').value = typeof gs.uiLanguage === 'string' ? gs.uiLanguage : '';
+      applyUiLanguage(typeof gs.uiLanguage === 'string' ? gs.uiLanguage : '');
       var select = $('startup-profile');
       select.textContent = '';
       var none = doc.createElement('option');
       none.value = '';
-      none.textContent = '不设置（保持当前）';
+      none.textContent = tr('general.startupNone') || '不设置（保持当前）';
       select.appendChild(none);
       state.profiles.forEach(function (profile) {
         var option = doc.createElement('option');
@@ -1781,6 +2091,7 @@
       if ($('confirm-deletion')) $('confirm-deletion').checked = gs.confirmDeletion !== false;
       if ($('show-external-profile')) $('show-external-profile').checked = gs.showExternalProfile !== false;
       if ($('custom-css')) $('custom-css').value = gs.customCss || '';
+      if ($('profile-download-interval')) $('profile-download-interval').value = typeof state.downloadInterval === 'number' ? state.downloadInterval : 1440;
       applyCustomCss(gs.customCss || '');
       renderQuickSwitch(gs);
       loadShortcuts();
@@ -1819,7 +2130,10 @@
   // ---- 位置与时区 ----
   function formatSiteLocations(list) {
     return (list || []).map(function (loc) {
-      return [(loc.patterns || []).join(','), loc.lat, loc.lng, loc.tzOffset, loc.accuracy, loc.label || ''].join(' | ');
+      var parts = [(loc.patterns || []).join(','), loc.lat, loc.lng, loc.tzOffset, loc.accuracy, loc.label || ''];
+      // P3-GEO-06：IANA 时区作为可选第 7 列；旧六列文本不变（无时区时不追加尾部分隔符）。
+      if (loc.timezone) parts.push(loc.timezone);
+      return parts.join(' | ');
     }).join('\n');
   }
 
@@ -1833,7 +2147,7 @@
       if (parts.length < 4) {
         throw new Error('第 ' + (i + 1) + ' 行格式不对：站点 | 纬度 | 经度 | 时区偏移 | 精度 | 标签');
       }
-      out.push({
+      var entry = {
         id: 'loc-' + i,
         patterns: parts[0].split(',').map(function (s) { return s.trim(); }).filter(Boolean),
         lat: Number(parts[1]),
@@ -1841,7 +2155,9 @@
         tzOffset: Number(parts[3]),
         accuracy: parts[4] === undefined || parts[4] === '' ? 10 : Number(parts[4]),
         label: parts[5] || ''
-      });
+      };
+      if (parts[6]) entry.timezone = parts[6];
+      out.push(entry);
     }
     return out;
   }
@@ -1883,6 +2199,8 @@
 
   function fillGeoSpoof(cfg) {
     cfg = cfg || {};
+    state.geoSpoof = cfg;
+    state.geoSpoofLoaded = true;
     $('geo-enabled').checked = cfg.enabled === true;
     $('geo-lat').value = cfg.lat != null ? cfg.lat : 0;
     $('geo-lng').value = cfg.lng != null ? cfg.lng : 0;
@@ -1893,6 +2211,9 @@
     $('geo-site-locations').value = formatSiteLocations(cfg.siteLocations || []);
     if (Array.isArray(cfg.favorites)) state.favorites = cfg.favorites;
     syncFavoriteStar();
+    renderSiteLocations();
+    renderSiteLocFavorites();
+    updateGeoWarnings();
   }
 
   async function loadGeoSpoof() {
@@ -1900,6 +2221,7 @@
       state.geoSpoof = await send('getGeoSpoofConfig');
       fillGeoSpoof(state.geoSpoof);
       await loadFavorites();
+      refreshVpnSyncStatus();
     } catch (error) {
       setStatus('geo-msg', error.message || '读取位置设置失败', 'err');
     }
@@ -1931,9 +2253,14 @@
       fillGeoSpoof(state.geoSpoof);
       renderFavorites();
       syncFavoriteStar();
-      setStatus('geo-msg', state.geoSpoof.enabled ? '已保存并启用' : '已保存（未启用）', 'ok');
+      state.geoNeedsRefresh = true;
+      updateGeoWarnings();
+      setStatus('geo-msg', state.geoSpoof.enabled ? '已保存并启用，刷新网页后生效' : '已保存（未启用）', 'ok');
     } catch (error) {
-      setStatus('geo-msg', error.message || '保存失败', 'err');
+      var info = siteLocErrorInfo(error);
+      var message = SITE_LOC_ERROR_CODES.indexOf(info.code) >= 0 ? siteLocErrorText(info) : (error.message || '保存失败');
+      setStatus('geo-msg', message, 'err');
+      if (SITE_LOC_ERROR_CODES.indexOf(info.code) >= 0 && $('geo-msg')) $('geo-msg').setAttribute('data-code', info.code);
     }
   }
 
@@ -1942,6 +2269,8 @@
       state.geoSpoof = await send('setGeoSpoofConfig', { enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0 });
       fillGeoSpoof(state.geoSpoof);
       renderFavorites();
+      state.geoNeedsRefresh = true;
+      updateGeoWarnings();
       setStatus('geo-msg', '已清除并关闭伪装', 'ok');
     } catch (error) {
       setStatus('geo-msg', error.message || '清除失败', 'err');
@@ -2252,10 +2581,788 @@
     if ($('favorite-star')) $('favorite-star').addEventListener('click', toggleFavorite);
   }
 
+  // ---- P3-GEO-06：每站点位置可视化编辑器（列表屏 / Sites 多 chip / Location 复用搜索与收藏 / 8 错误码 / 每行状态） ----
+  var SITE_LOC_MAX = 50;
+  var SITE_LOC_MAX_PATTERNS = 10;
+  var SITE_LOC_ERROR_TEXT = {
+    INVALID_PATTERN: '站点格式无效：请检查域名、通配符、geosite: 或 list: 令牌的写法',
+    PATTERN_IN_USE: '该站点已被其他每站点位置使用',
+    AT_CAPACITY: '每站点位置最多 50 条',
+    TOO_MANY_PATTERNS: '每个每站点位置最多 10 个站点',
+    INVALID_LOCATION: '位置无效：请检查纬度、经度、精度与时区偏移',
+    TIMEZONE_UNAVAILABLE: 'IANA 时区不可用：请填写可解析的时区名（如 Asia/Tokyo）',
+    STORAGE_ERROR: '保存每站点位置失败：浏览器存储写入出错',
+    SUPERSEDED: '设置已被其他页面更新，请刷新列表后重试'
+  };
+  var SITE_LOC_ERROR_CODES = ['INVALID_PATTERN', 'PATTERN_IN_USE', 'AT_CAPACITY', 'TOO_MANY_PATTERNS', 'INVALID_LOCATION', 'TIMEZONE_UNAVAILABLE', 'STORAGE_ERROR', 'SUPERSEDED'];
+
+  function siteLocList() {
+    return state.geoSpoof && Array.isArray(state.geoSpoof.siteLocations) ? state.geoSpoof.siteLocations : [];
+  }
+
+  function siteLocErrorInfo(error) {
+    var rawCode = error && (error.code || error.name) ? String(error.code || error.name) : '';
+    var detail = error && error.message ? String(error.message) : '';
+    var ownerId = error && error.ownerId != null ? String(error.ownerId) : '';
+    if (!ownerId) {
+      var ownerMatch = /ownerId:\s*([^）)\s]+)/.exec(detail);
+      if (ownerMatch) ownerId = ownerMatch[1];
+    }
+    var code = SITE_LOC_ERROR_TEXT[rawCode] ? rawCode : '';
+    if (!code) {
+      // 降级：老通道只带 message 时按文案推断结构化错误码。
+      if (/最多\s*50\s*条|每站点位置最多/.test(detail)) code = 'AT_CAPACITY';
+      else if (/最多\s*10\s*个站点|最多\s*\d+\s*个站点/.test(detail)) code = 'TOO_MANY_PATTERNS';
+      else if (/已被其他每站点位置使用/.test(detail)) code = 'PATTERN_IN_USE';
+      else if (/SUPERSEDED|已被其他页面更新/i.test(detail)) code = 'SUPERSEDED';
+      else if (/TIMEZONE_UNAVAILABLE|时区不可用|无法解析.{0,6}时区|未知时区/.test(detail)) code = 'TIMEZONE_UNAVAILABLE';
+      else if (/STORAGE_ERROR|存储|写入失败/.test(detail)) code = 'STORAGE_ERROR';
+      else if (/纬度|经度|精度|时区偏移|选择一个地点|每站点位置不存在|格式不正确/.test(detail)) code = 'INVALID_LOCATION';
+      else if (/站点|模式|域名|令牌|geosite|list:/.test(detail)) code = 'INVALID_PATTERN';
+    }
+    if (!code) code = rawCode || 'ERROR';
+    var text = SITE_LOC_ERROR_TEXT[code] || detail || '操作失败';
+    return { code: code, text: text, detail: detail, ownerId: ownerId };
+  }
+
+  function siteLocErrorText(info) {
+    var text = '[' + info.code + '] ' + info.text;
+    if (info.ownerId) text += '（占用条目：' + info.ownerId + '）';
+    if (info.detail && info.detail !== info.text) text += ' — ' + info.detail;
+    return text;
+  }
+
+  function showSiteLocError(error, targetId) {
+    var info = siteLocErrorInfo(error);
+    var el = $(targetId || 'site-loc-msg');
+    if (el) {
+      el.textContent = siteLocErrorText(info);
+      el.className = 'msg err';
+      el.setAttribute('data-code', info.code);
+      el.setAttribute('data-owner-id', info.ownerId || '');
+    }
+    return info;
+  }
+
+  function setSiteLocListStatus(text, kind) {
+    var el = $('site-loc-list-status');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'msg' + (kind ? ' ' + kind : '');
+    if (!kind) el.removeAttribute('data-code');
+  }
+
+  function formatSiteLocUtc(offset) {
+    var n = Number(offset);
+    if (!isFinite(n)) return 'UTC';
+    var sign = n >= 0 ? '+' : '-';
+    var abs = Math.abs(n);
+    var hours = Math.floor(abs);
+    var minutes = Math.round((abs - hours) * 60);
+    return 'UTC' + sign + hours + (minutes ? ':' + ('0' + minutes).slice(-2) : '');
+  }
+
+  function siteLocStatusFor(loc) {
+    var cfg = state.geoSpoof || {};
+    var enabled = cfg.enabled === true;
+    var scopeMode = cfg.scopeMode || 'all';
+    var patterns = (loc && Array.isArray(loc.patterns)) ? loc.patterns : [];
+    var isEntry = patterns.some(function (p) { return /^(geosite:|list:|https?:\/\/)/i.test(String(p || '')); });
+    var statusKey = 'statusSite';
+    var statusLabel = '已生效';
+    var statusKind = 'ok';
+    if (!enabled) { statusKey = 'notUsed'; statusLabel = '未启用（总开关关闭）'; statusKind = 'warn'; }
+    else if (scopeMode !== 'all') { statusKey = 'somePages'; statusLabel = '部分页面（受作用范围限制）'; statusKind = 'warn'; }
+    return {
+      statusKey: statusKey,
+      statusLabel: statusLabel,
+      statusKind: statusKind,
+      sourceKey: isEntry ? 'srcEntry' : 'srcSite',
+      sourceLabel: isEntry ? '条目' : '独立位置'
+    };
+  }
+
+  function renderSiteLocFavorites() {
+    var select = $('site-loc-favorite');
+    if (!select) return;
+    var previous = select.value;
+    select.textContent = '';
+    var none = doc.createElement('option');
+    none.value = '';
+    none.textContent = '不使用收藏';
+    select.appendChild(none);
+    var favorites = Array.isArray(state.favorites) ? state.favorites : [];
+    favorites.forEach(function (favorite) {
+      var option = doc.createElement('option');
+      option.value = String(favorite.id);
+      var name = favoriteDisplayName(favorite);
+      var lat = Number(favorite.latitude);
+      var lng = Number(favorite.longitude);
+      option.textContent = name + '（' + (isFinite(lat) ? lat.toFixed(4) : '?') + ', ' + (isFinite(lng) ? lng.toFixed(4) : '?') + '）';
+      select.appendChild(option);
+    });
+    select.value = previous && select.querySelector('option[value="' + String(previous).replace(/"/g, '\\"') + '"]') ? previous : '';
+  }
+
+  function renderSiteLocations() {
+    var listEl = $('site-loc-list');
+    if (!listEl) return;
+    var list = siteLocList();
+    if ($('site-loc-count')) $('site-loc-count').textContent = list.length + ' / ' + SITE_LOC_MAX;
+    var mainCfg = state.geoSpoof || {};
+    var mainState = (function () {
+      var enabled = mainCfg.enabled === true;
+      var scopeMode = mainCfg.scopeMode || 'all';
+      if (!enabled) return { key: 'notUsed', label: '未启用', kind: 'warn' };
+      if (scopeMode !== 'all') return { key: 'somePages', label: '部分页面', kind: 'warn' };
+      return { key: 'statusSite', label: '已生效', kind: 'ok' };
+    })();
+    if ($('site-loc-main-status')) {
+      $('site-loc-main-status').textContent = mainState.label;
+      $('site-loc-main-status').className = 'chip site-loc-status ' + mainState.kind;
+      $('site-loc-main-status').setAttribute('data-status-key', mainState.key);
+    }
+    listEl.textContent = '';
+    var filter = state.siteLocFilter || 'all';
+    var visible = 0;
+    list.forEach(function (loc, index) {
+      var st = siteLocStatusFor(loc);
+      if (filter !== 'all') {
+        if (filter === 'active' && st.statusKey !== 'statusSite') return;
+        if (filter === 'some' && st.statusKey !== 'somePages') return;
+        if (filter === 'unused' && st.statusKey !== 'notUsed') return;
+      }
+      visible += 1;
+      var li = doc.createElement('li');
+      li.className = 'site-loc-row';
+      li.setAttribute('role', 'listitem');
+      li.setAttribute('data-id', String(loc.id));
+      li.setAttribute('data-index', String(index));
+      li.setAttribute('data-status', st.statusKey);
+      li.setAttribute('data-source', st.sourceKey);
+      var patternsEl = doc.createElement('div');
+      patternsEl.className = 'site-loc-patterns';
+      (loc.patterns || []).forEach(function (pattern) {
+        var chip = doc.createElement('span');
+        chip.className = 'site-loc-pattern';
+        chip.textContent = pattern;
+        patternsEl.appendChild(chip);
+      });
+      li.appendChild(patternsEl);
+      var locEl = doc.createElement('div');
+      locEl.className = 'site-loc-location';
+      var title = doc.createElement('strong');
+      title.textContent = loc.label || ('位置 ' + (Number(loc.lat).toFixed(5)) + ', ' + Number(loc.lng).toFixed(5));
+      locEl.appendChild(title);
+      var coordsText = ' · ' + Number(loc.lat).toFixed(5) + ', ' + Number(loc.lng).toFixed(5) +
+        ' · 精度 ' + loc.accuracy + ' m · 时区 ' + (loc.timezone || formatSiteLocUtc(loc.tzOffset));
+      if (loc.timezone) coordsText += '（' + formatSiteLocUtc(loc.tzOffset) + '）';
+      locEl.appendChild(doc.createTextNode(coordsText));
+      li.appendChild(locEl);
+      var badges = doc.createElement('div');
+      badges.className = 'site-loc-badges';
+      var source = doc.createElement('span');
+      source.className = 'chip site-loc-source';
+      source.setAttribute('data-source-key', st.sourceKey);
+      source.textContent = st.sourceLabel;
+      badges.appendChild(source);
+      var status = doc.createElement('span');
+      status.className = 'chip site-loc-status ' + st.statusKind;
+      status.setAttribute('data-status-key', st.statusKey);
+      status.textContent = st.statusLabel;
+      badges.appendChild(status);
+      li.appendChild(badges);
+      var actions = doc.createElement('div');
+      actions.className = 'site-loc-row-actions';
+      var editBtn = doc.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'small';
+      editBtn.setAttribute('data-action', 'edit-site-loc');
+      editBtn.setAttribute('data-index', String(index));
+      editBtn.setAttribute('aria-label', '编辑站点位置 ' + (loc.label || loc.id));
+      editBtn.textContent = '编辑';
+      actions.appendChild(editBtn);
+      var delBtn = doc.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'small danger';
+      delBtn.setAttribute('data-action', 'delete-site-loc');
+      delBtn.setAttribute('data-index', String(index));
+      delBtn.setAttribute('aria-label', '删除站点位置 ' + (loc.label || loc.id));
+      delBtn.textContent = '删除';
+      actions.appendChild(delBtn);
+      li.appendChild(actions);
+      listEl.appendChild(li);
+    });
+    var empty = $('site-loc-empty');
+    if (empty) {
+      empty.hidden = visible > 0;
+      empty.textContent = list.length === 0
+        ? '还没有每站点位置。点击「添加站点位置」为特定站点设置独立的位置与时区。'
+        : '当前筛选没有匹配的每站点位置。';
+    }
+  }
+
+  function renderSiteLocChips() {
+    var chipsEl = $('site-loc-chips');
+    var ed = state.siteLocEditor;
+    if (!chipsEl || !ed) return;
+    chipsEl.textContent = '';
+    ed.patterns.forEach(function (pattern, index) {
+      var chip = doc.createElement('span');
+      chip.className = 'site-loc-chip';
+      chip.setAttribute('role', 'listitem');
+      var text = doc.createElement('span');
+      text.textContent = pattern;
+      chip.appendChild(text);
+      var remove = doc.createElement('button');
+      remove.type = 'button';
+      remove.setAttribute('data-action', 'remove-site-chip');
+      remove.setAttribute('data-index', String(index));
+      remove.setAttribute('aria-label', '移除站点 ' + pattern);
+      remove.textContent = '×';
+      chip.appendChild(remove);
+      chipsEl.appendChild(chip);
+    });
+    var countEl = $('site-loc-sites-count');
+    if (countEl) {
+      countEl.textContent = ed.patterns.length + ' / ' + SITE_LOC_MAX_PATTERNS + ' 个站点';
+      countEl.className = 'field-note' + (ed.patterns.length > SITE_LOC_MAX_PATTERNS ? ' err' : '');
+    }
+  }
+
+  function splitSiteChipText(raw) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!text) return [];
+    var out = [];
+    text.split(/\r?\n/).forEach(function (line) {
+      line = line.trim();
+      if (!line) return;
+      // list: / http(s) 地址可整体作为一个 token（URL 内的逗号不拆分）。
+      if (/^(list:|https?:\/\/)/i.test(line)) { out.push(line); return; }
+      line.split(/[,，]/).forEach(function (part) {
+        var token = part.trim();
+        if (token) out.push(token);
+      });
+    });
+    return out;
+  }
+
+  function addSiteChipFromInput() {
+    var input = $('site-loc-sites-input');
+    var ed = state.siteLocEditor;
+    if (!input || !ed) return;
+    var tokens = splitSiteChipText(input.value);
+    if (!tokens.length) return;
+    for (var i = 0; i < tokens.length; i++) {
+      var token = tokens[i];
+      var dup = ed.patterns.some(function (p) { return p.toLowerCase() === token.toLowerCase(); });
+      if (dup) continue;
+      if (ed.patterns.length >= SITE_LOC_MAX_PATTERNS) {
+        showSiteLocError({ code: 'TOO_MANY_PATTERNS', message: '每个每站点位置最多 10 个站点' });
+        break;
+      }
+      ed.patterns.push(token);
+    }
+    input.value = '';
+    renderSiteLocChips();
+  }
+
+  function openSiteLocEditor(index) {
+    var list = siteLocList();
+    var loc = index >= 0 && list[index] ? list[index] : null;
+    state.siteLocEditor = {
+      index: loc ? index : -1,
+      editingId: loc ? loc.id : null,
+      patterns: loc ? (loc.patterns || []).slice() : []
+    };
+    var editor = $('site-loc-editor');
+    if (!editor) return;
+    editor.hidden = false;
+    $('site-loc-editor-title').textContent = loc ? ('编辑站点位置：' + (loc.label || loc.id)) : '添加站点位置';
+    $('site-loc-sites-input').value = '';
+    $('site-loc-lat').value = loc ? loc.lat : '';
+    $('site-loc-lng').value = loc ? loc.lng : '';
+    $('site-loc-accuracy').value = loc && loc.accuracy != null ? loc.accuracy : 10;
+    $('site-loc-tz-offset').value = loc && loc.tzOffset != null ? loc.tzOffset : 0;
+    $('site-loc-timezone').value = loc && loc.timezone ? loc.timezone : '';
+    $('site-loc-label').value = loc && loc.label ? loc.label : '';
+    $('site-loc-search-input').value = '';
+    $('site-loc-search-results').textContent = '';
+    $('site-loc-search-status').textContent = '';
+    state.siteLocSearchResults = [];
+    var msg = $('site-loc-msg');
+    if (msg) { msg.textContent = ''; msg.className = 'msg'; msg.removeAttribute('data-code'); msg.removeAttribute('data-owner-id'); }
+    renderSiteLocFavorites();
+    $('site-loc-favorite').value = '';
+    renderSiteLocChips();
+    try { $('site-loc-sites-input').focus(); } catch (error) { /* ignore */ }
+  }
+
+  function closeSiteLocEditor() {
+    state.siteLocEditor = null;
+    state.siteLocSearchResults = [];
+    var editor = $('site-loc-editor');
+    if (editor) editor.hidden = true;
+    var results = $('site-loc-search-results');
+    if (results) results.textContent = '';
+    if ($('site-loc-search-status')) $('site-loc-search-status').textContent = '';
+    if ($('site-loc-search-input')) $('site-loc-search-input').value = '';
+  }
+
+  async function refreshGeoSpoofAfterSiteLoc() {
+    state.geoSpoof = await send('getGeoSpoofConfig');
+    fillGeoSpoof(state.geoSpoof);
+    state.geoNeedsRefresh = true;
+    updateGeoWarnings();
+    updateGeoCoverageStatuses();
+  }
+
+  async function saveSiteLocEditor() {
+    if (state.siteLocSaving) return;
+    var ed = state.siteLocEditor;
+    if (!ed) return;
+    addSiteChipFromInput();
+    if (!ed.patterns.length) {
+      showSiteLocError({ code: 'INVALID_PATTERN', message: '请至少添加一个站点' });
+      return;
+    }
+    if (ed.patterns.length > SITE_LOC_MAX_PATTERNS) {
+      showSiteLocError({ code: 'TOO_MANY_PATTERNS', message: '每个每站点位置最多 10 个站点' });
+      return;
+    }
+    var latRaw = String($('site-loc-lat').value == null ? '' : $('site-loc-lat').value).trim();
+    var lngRaw = String($('site-loc-lng').value == null ? '' : $('site-loc-lng').value).trim();
+    var lat = Number(latRaw);
+    var lng = Number(lngRaw);
+    if (latRaw === '' || lngRaw === '' || !isFinite(lat) || !isFinite(lng)) {
+      showSiteLocError({ code: 'INVALID_LOCATION', message: '请为每站点位置选择一个地点（填写有效的纬度与经度）' });
+      return;
+    }
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      showSiteLocError({ code: 'INVALID_LOCATION', message: '每站点位置纬度需在 -90 ~ 90、经度需在 -180 ~ 180 之间' });
+      return;
+    }
+    var accuracyRaw = String($('site-loc-accuracy').value == null ? '' : $('site-loc-accuracy').value).trim();
+    var accuracy = accuracyRaw === '' ? 10 : Number(accuracyRaw);
+    var tzRaw = String($('site-loc-tz-offset').value == null ? '' : $('site-loc-tz-offset').value).trim();
+    var tzOffset = tzRaw === '' ? 0 : Number(tzRaw);
+    if (!isFinite(accuracy) || accuracy < 0 || !isFinite(tzOffset) || tzOffset < -12 || tzOffset > 14) {
+      showSiteLocError({ code: 'INVALID_LOCATION', message: '每站点位置精度需为非负数、时区偏移需在 -12 ~ 14 之间' });
+      return;
+    }
+    var payload = {
+      sites: ed.patterns.slice(),
+      lat: lat,
+      lng: lng,
+      accuracy: accuracy,
+      tzOffset: tzOffset,
+      label: String($('site-loc-label').value || '').trim(),
+      revision: state.geoSpoof && state.geoSpoof.revision != null ? state.geoSpoof.revision : 0
+    };
+    var timezone = String($('site-loc-timezone').value || '').trim();
+    if (timezone) payload.timezone = timezone;
+    if (ed.editingId) payload.id = ed.editingId;
+    state.siteLocSaving = true;
+    if ($('site-loc-save')) $('site-loc-save').disabled = true;
+    try {
+      await send('saveSiteLocation', payload);
+      await refreshGeoSpoofAfterSiteLoc();
+      closeSiteLocEditor();
+      setSiteLocListStatus('已保存站点位置，刷新网页后生效', 'ok');
+    } catch (error) {
+      var info = showSiteLocError(error, 'site-loc-msg');
+      if (info.code === 'SUPERSEDED') {
+        try { await refreshGeoSpoofAfterSiteLoc(); } catch (refreshError) { /* ignore */ }
+        setSiteLocListStatus(siteLocErrorText(info), 'err');
+      }
+    } finally {
+      state.siteLocSaving = false;
+      if ($('site-loc-save')) $('site-loc-save').disabled = false;
+    }
+  }
+
+  async function deleteSiteLocByIndex(index) {
+    var list = siteLocList();
+    var loc = list[index];
+    if (!loc) return;
+    try {
+      await send('removeSiteLocation', loc.id, state.geoSpoof && state.geoSpoof.revision != null ? state.geoSpoof.revision : 0);
+      await refreshGeoSpoofAfterSiteLoc();
+      if (state.siteLocEditor && state.siteLocEditor.editingId === loc.id) closeSiteLocEditor();
+      setSiteLocListStatus('已删除站点位置：' + (loc.label || loc.id) + '（该站点回落主位置）', 'ok');
+    } catch (error) {
+      var info = siteLocErrorInfo(error);
+      setSiteLocListStatus(siteLocErrorText(info), 'err');
+      var statusEl = $('site-loc-list-status');
+      if (statusEl) statusEl.setAttribute('data-code', info.code);
+      if (info.code === 'SUPERSEDED') {
+        try { await refreshGeoSpoofAfterSiteLoc(); } catch (refreshError) { /* ignore */ }
+      }
+    }
+  }
+
+  function siteLocSearchClient() {
+    if (!state.siteLocClient) {
+      var api = window.GeoSpoofSearch;
+      if (!api || typeof api.createClient !== 'function') return null;
+      state.siteLocClient = api.createClient();
+    }
+    return state.siteLocClient;
+  }
+
+  async function runSiteLocSearch() {
+    var input = $('site-loc-search-input');
+    var status = $('site-loc-search-status');
+    var resultsEl = $('site-loc-search-results');
+    if (!input || !status || !resultsEl) return;
+    var query = input.value.trim();
+    if (query.length < 3) {
+      status.textContent = '至少输入 3 个字符再搜索';
+      resultsEl.textContent = '';
+      state.siteLocSearchResults = [];
+      return;
+    }
+    if (state.siteLocSearchBusy) return;
+    var client = siteLocSearchClient();
+    if (!client) { status.textContent = '城市搜索模块不可用'; return; }
+    state.siteLocSearchBusy = true;
+    if ($('site-loc-search-btn')) $('site-loc-search-btn').disabled = true;
+    status.textContent = '正在搜索…';
+    resultsEl.textContent = '';
+    state.siteLocSearchResults = [];
+    try {
+      var list = await client.search(query);
+      state.siteLocSearchResults = Array.isArray(list) ? list : [];
+      state.siteLocSearchResults.forEach(function (r, index) {
+        var li = doc.createElement('li');
+        li.className = 'geo-result-item';
+        var btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'geo-result';
+        btn.setAttribute('data-action', 'pick-site-loc-search');
+        btn.setAttribute('data-index', String(index));
+        var name = doc.createElement('span');
+        name.className = 'geo-result-name';
+        name.textContent = r.displayName || r.name;
+        btn.appendChild(name);
+        var coords = doc.createElement('span');
+        coords.className = 'geo-result-coords';
+        coords.textContent = Number(r.lat).toFixed(5) + ', ' + Number(r.lon).toFixed(5);
+        btn.appendChild(coords);
+        li.appendChild(btn);
+        resultsEl.appendChild(li);
+      });
+      status.textContent = state.siteLocSearchResults.length
+        ? '找到 ' + state.siteLocSearchResults.length + ' 个结果，点击填入站点位置坐标'
+        : '没有找到匹配的城市';
+    } catch (error) {
+      var api = window.GeoSpoofSearch;
+      var text = api && typeof api.errorText === 'function' ? api.errorText(error) : ((error && error.message) || '网络错误');
+      status.textContent = '搜索失败：' + text;
+    } finally {
+      state.siteLocSearchBusy = false;
+      if ($('site-loc-search-btn')) $('site-loc-search-btn').disabled = false;
+    }
+  }
+
+  function pickSiteLocSearchResult(index) {
+    var r = state.siteLocSearchResults && state.siteLocSearchResults[index];
+    if (!r) return;
+    $('site-loc-lat').value = Number(r.lat).toFixed(6);
+    $('site-loc-lng').value = Number(r.lon).toFixed(6);
+    if (r.name) $('site-loc-label').value = r.name;
+    $('site-loc-search-results').textContent = '';
+    state.siteLocSearchResults = [];
+    $('site-loc-search-status').textContent = '已填入坐标：' + Number(r.lat).toFixed(5) + ', ' + Number(r.lon).toFixed(5) + '，可继续填写时区后保存。';
+    try { $('site-loc-timezone').focus(); } catch (error) { /* ignore */ }
+  }
+
+  function bindSiteLocEditor() {
+    if (!$('site-loc-card')) return;
+    if ($('site-loc-add')) $('site-loc-add').addEventListener('click', function () { openSiteLocEditor(-1); });
+    if ($('site-loc-list')) {
+      $('site-loc-list').addEventListener('click', function (event) {
+        var button = event.target && event.target.closest ? event.target.closest('button[data-action]') : null;
+        if (!button) return;
+        var action = button.getAttribute('data-action');
+        var index = Number(button.getAttribute('data-index'));
+        if (!isFinite(index)) return;
+        if (action === 'edit-site-loc') openSiteLocEditor(index);
+        else if (action === 'delete-site-loc') deleteSiteLocByIndex(index);
+      });
+    }
+    if ($('site-loc-filter')) {
+      $('site-loc-filter').addEventListener('change', function () {
+        state.siteLocFilter = $('site-loc-filter').value || 'all';
+        renderSiteLocations();
+      });
+    }
+    if ($('site-loc-sites-input')) {
+      $('site-loc-sites-input').addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') { event.preventDefault(); addSiteChipFromInput(); return; }
+        if ((event.key === ',' || event.key === '，') && !/^(list:|https?:\/\/)/i.test(String($('site-loc-sites-input').value || '').trim())) {
+          event.preventDefault();
+          addSiteChipFromInput();
+        }
+      });
+    }
+    if ($('site-loc-chip-add')) $('site-loc-chip-add').addEventListener('click', addSiteChipFromInput);
+    if ($('site-loc-chips')) {
+      $('site-loc-chips').addEventListener('click', function (event) {
+        var button = event.target && event.target.closest ? event.target.closest('button[data-action="remove-site-chip"]') : null;
+        if (!button || !state.siteLocEditor) return;
+        var index = Number(button.getAttribute('data-index'));
+        if (index >= 0 && index < state.siteLocEditor.patterns.length) {
+          state.siteLocEditor.patterns.splice(index, 1);
+          renderSiteLocChips();
+        }
+      });
+    }
+    if ($('site-loc-cancel')) $('site-loc-cancel').addEventListener('click', closeSiteLocEditor);
+    if ($('site-loc-save')) $('site-loc-save').addEventListener('click', saveSiteLocEditor);
+    if ($('site-loc-use-main')) {
+      $('site-loc-use-main').addEventListener('click', function () {
+        if ($('geo-lat')) $('site-loc-lat').value = $('geo-lat').value;
+        if ($('geo-lng')) $('site-loc-lng').value = $('geo-lng').value;
+        if ($('geo-accuracy')) $('site-loc-accuracy').value = $('geo-accuracy').value;
+        if ($('geo-timezone')) $('site-loc-tz-offset').value = $('geo-timezone').value;
+        if ($('site-loc-msg')) { $('site-loc-msg').textContent = '已填入主位置坐标，可继续调整后保存。'; $('site-loc-msg').className = 'msg'; $('site-loc-msg').removeAttribute('data-code'); }
+      });
+    }
+    if ($('site-loc-favorite')) {
+      $('site-loc-favorite').addEventListener('change', function () {
+        var id = $('site-loc-favorite').value;
+        if (!id) return;
+        var favorite = findFavorite(id);
+        if (!favorite) return;
+        $('site-loc-lat').value = Number(favorite.latitude).toFixed(6);
+        $('site-loc-lng').value = Number(favorite.longitude).toFixed(6);
+        $('site-loc-label').value = favorite.label || favorite.displayName || favorite.city || '';
+      });
+    }
+    if ($('site-loc-search-btn')) $('site-loc-search-btn').addEventListener('click', runSiteLocSearch);
+    if ($('site-loc-search-input')) {
+      $('site-loc-search-input').addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') { event.preventDefault(); runSiteLocSearch(); }
+      });
+    }
+    if ($('site-loc-search-results')) {
+      $('site-loc-search-results').addEventListener('click', function (event) {
+        var button = event.target && event.target.closest ? event.target.closest('button[data-action="pick-site-loc-search"]') : null;
+        if (!button) return;
+        pickSiteLocSearchResult(Number(button.getAttribute('data-index')));
+      });
+    }
+  }
+
+  // ---- P3-GEO-07：main 四项告警、details 覆盖清单（8 组 71 项）、settings 三分组状态 ----
+  var GEO_COVERAGE_GROUPS = [
+    { id: 'geolocation', title: 'Geolocation', items: ['Geolocation.getCurrentPosition', 'Geolocation.watchPosition', 'Geolocation.clearWatch', 'Geolocation', 'GeolocationPosition', 'GeolocationPosition.timestamp', 'Coordinates.latitude', 'Coordinates.longitude', 'Coordinates.accuracy', 'Coordinates.altitude', 'Coordinates.altitudeAccuracy', 'Coordinates.heading', 'Coordinates.speed', 'Coordinates', 'GeolocationPositionError', 'Permissions.query(geolocation)'] },
+    { id: 'dateTime', title: 'Date / Time', items: ['Date', 'Date.parse', 'Date.UTC', 'Date.prototype.getTimezoneOffset', 'Date.prototype.getFullYear', 'Date.prototype.getMonth', 'Date.prototype.getDate', 'Date.prototype.getHours', 'Date.prototype.getMinutes', 'Date.prototype.getSeconds', 'Date.prototype.toLocaleString', 'Date.prototype.toLocaleDateString', 'Date.prototype.toLocaleTimeString'] },
+    { id: 'temporal', title: 'Temporal', items: ['Temporal.Now.instant', 'Temporal.Now.zonedDateTimeISO', 'Temporal.Now.plainDateTimeISO', 'Temporal.Now.plainDateISO', 'Temporal.Now.plainTimeISO'] },
+    { id: 'xslt', title: 'XSLT / DOM', items: ['XSLTProcessor.prototype.transformToDocument', 'XSLTProcessor.prototype.transformToFragment', 'Document.prototype.lastModified'] },
+    { id: 'workers', title: 'Workers', items: ['Worker', 'SharedWorker'] },
+    { id: 'locale', title: 'Locale', items: ['navigator.language', 'navigator.languages', 'Number.prototype.toLocaleString', 'BigInt.prototype.toLocaleString', 'Array.prototype.toLocaleString', 'String.prototype.localeCompare', 'String.prototype.toLocaleUpperCase', 'String.prototype.toLocaleLowerCase', 'Intl.DateTimeFormat', 'Intl.NumberFormat', 'Intl.Collator', 'Intl.PluralRules', 'Intl.RelativeTimeFormat', 'Intl.ListFormat', 'Intl.DisplayNames', 'Intl.Segmenter', 'Intl.Locale', 'Intl.getCanonicalLocales', 'Intl.supportedValuesOf', 'Intl.DateTimeFormat.prototype.formatRange'] },
+    { id: 'webrtc', title: 'WebRTC', items: ['RTCPeerConnection', 'RTCPeerConnection.getStats', 'webkitRTCPeerConnection'] },
+    { id: 'antifingerprint', title: 'Anti-fingerprint', items: ['Function.prototype.toString', 'Function.prototype.name', 'Function.prototype.length', 'Error.stack frames', 'window error event sanitizer', 'Object.getOwnPropertyDescriptor accessor shape', 'Reflect.construct non-constructible methods', 'navigator accessor shape', 'crypto.getRandomValues safe-random'] }
+  ];
+
+  function renderGeoCoverage() {
+    var groupsEl = $('geo-coverage-groups');
+    if (!groupsEl) return;
+    groupsEl.textContent = '';
+    var total = 0;
+    GEO_COVERAGE_GROUPS.forEach(function (group) {
+      total += group.items.length;
+      var details = doc.createElement('details');
+      details.className = 'coverage-group';
+      details.setAttribute('role', 'listitem');
+      details.setAttribute('data-group', group.id);
+      details.setAttribute('data-count', String(group.items.length));
+      var summary = doc.createElement('summary');
+      summary.textContent = group.title + '（' + group.items.length + ' 项）';
+      var statusChip = doc.createElement('span');
+      statusChip.className = 'chip';
+      statusChip.id = 'geo-coverage-status-' + group.id;
+      statusChip.textContent = '未启用';
+      summary.appendChild(statusChip);
+      details.appendChild(summary);
+      var ul = doc.createElement('ul');
+      ul.className = 'coverage-items';
+      group.items.forEach(function (item) {
+        var li = doc.createElement('li');
+        li.textContent = item;
+        ul.appendChild(li);
+      });
+      details.appendChild(ul);
+      groupsEl.appendChild(details);
+    });
+    if ($('geo-coverage-count')) $('geo-coverage-count').textContent = total + ' / 71 项';
+    updateGeoCoverageStatuses();
+  }
+
+  function updateGeoCoverageStatuses() {
+    var cfg = state.geoSpoof || {};
+    var signals = state.signals || {};
+    var enabled = cfg.enabled === true;
+    GEO_COVERAGE_GROUPS.forEach(function (group) {
+      var chip = $('geo-coverage-status-' + group.id);
+      if (!chip) return;
+      var on = enabled;
+      var label = '已启用';
+      if (!enabled) { label = '总开关关闭'; }
+      else if (group.id === 'locale') { on = signals.localeEnabled === true; label = on ? '已启用' : '语言未开启'; }
+      else if (group.id === 'workers') { on = signals.workerEnabled !== false; label = on ? '已启用' : '未开启'; }
+      else if (group.id === 'webrtc') { on = signals.webrtcEnabled === true; label = on ? '已启用' : '未开启'; }
+      else if (group.id === 'antifingerprint') { on = signals.antiFingerprint !== false; label = on ? '已启用' : '未开启'; }
+      chip.textContent = label;
+      chip.className = 'chip ' + (on ? 'ok' : 'warn');
+    });
+  }
+
+  function updateGeoWarnings() {
+    var cfg = state.geoSpoof || {};
+    var enabled = cfg.enabled === true;
+    var latNum = Number(cfg.lat);
+    var lngNum = Number(cfg.lng);
+    var noLocation = enabled && (!isFinite(latNum) || !isFinite(lngNum) || cfg.lat === '' || cfg.lng === '' || cfg.lat == null || cfg.lng == null || (latNum === 0 && lngNum === 0));
+    if ($('warning-no-location')) $('warning-no-location').hidden = !noLocation;
+    if ($('warning-refresh')) $('warning-refresh').hidden = state.geoNeedsRefresh !== true;
+    var scopeMode = cfg.scopeMode || 'all';
+    var scopeList = Array.isArray(cfg.scopeList) ? cfg.scopeList : [];
+    var injectionWarning = enabled && ((scopeMode === 'allowlist' && scopeList.length === 0) || state.geoInjectionFailed === true);
+    if ($('injection-warning')) $('injection-warning').hidden = !injectionWarning;
+    updateGeoCoverageStatuses();
+  }
+
+  function bindGeoWarnings() {
+    if ($('warning-no-location-action')) {
+      $('warning-no-location-action').addEventListener('click', function () {
+        showPane('location', { scroll: false, focus: false });
+        if ($('geo-lat')) { try { $('geo-lat').focus(); } catch (error) { /* ignore */ } }
+      });
+    }
+  }
+
+  // ---- P3-GEO-08：Onboarding <dialog> 三步引导 + onboardingCompleted / dismissed 持久化 ----
+  var ONBOARDING_STORAGE_KEY = 'zeroomega-onboarding';
+  var onboardingStep = 1;
+
+  function readOnboardingState() {
+    try {
+      var raw = window.localStorage ? window.localStorage.getItem(ONBOARDING_STORAGE_KEY) : null;
+      var parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          onboardingCompleted: parsed.onboardingCompleted === true,
+          dismissed: parsed.dismissed === true
+        };
+      }
+    } catch (error) { /* ignore */ }
+    return { onboardingCompleted: false, dismissed: false };
+  }
+
+  function writeOnboardingState(patch) {
+    var current = readOnboardingState();
+    var next = {
+      onboardingCompleted: patch && Object.prototype.hasOwnProperty.call(patch, 'onboardingCompleted') ? patch.onboardingCompleted === true : current.onboardingCompleted,
+      dismissed: patch && Object.prototype.hasOwnProperty.call(patch, 'dismissed') ? patch.dismissed === true : current.dismissed
+    };
+    try {
+      if (window.localStorage) window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(next));
+    } catch (error) { /* ignore */ }
+    state.onboardingCompleted = next.onboardingCompleted;
+    state.onboardingDismissed = next.dismissed;
+    return next;
+  }
+
+  function renderOnboardingStep() {
+    for (var i = 1; i <= 3; i++) {
+      var stepEl = $('onboarding-step-' + i);
+      if (stepEl) stepEl.hidden = i !== onboardingStep;
+    }
+    if ($('onboarding-step-index')) $('onboarding-step-index').textContent = String(onboardingStep);
+    if ($('onboarding-prev')) $('onboarding-prev').hidden = onboardingStep === 1;
+    if ($('onboarding-next')) $('onboarding-next').hidden = onboardingStep === 3;
+    if ($('onboarding-done')) $('onboarding-done').hidden = onboardingStep !== 3;
+  }
+
+  function finishOnboarding() {
+    var dialog = $('onboarding-dialog');
+    var next = writeOnboardingState({ onboardingCompleted: true, dismissed: true });
+    if (dialog) {
+      var open = dialog.hasAttribute('open') || dialog.open === true;
+      if (open) {
+        if (typeof dialog.close === 'function') {
+          try { dialog.close(); } catch (error) { dialog.removeAttribute('open'); }
+        } else {
+          dialog.removeAttribute('open');
+        }
+      }
+    }
+    return next;
+  }
+
+  function bindOnboarding() {
+    var dialog = $('onboarding-dialog');
+    if (!dialog) return;
+    onboardingStep = 1;
+    renderOnboardingStep();
+    if ($('onboarding-next')) {
+      $('onboarding-next').addEventListener('click', function () {
+        if (onboardingStep < 3) { onboardingStep += 1; renderOnboardingStep(); }
+      });
+    }
+    if ($('onboarding-prev')) {
+      $('onboarding-prev').addEventListener('click', function () {
+        if (onboardingStep > 1) { onboardingStep -= 1; renderOnboardingStep(); }
+      });
+    }
+    if ($('onboarding-skip')) $('onboarding-skip').addEventListener('click', finishOnboarding);
+    if ($('onboarding-done')) $('onboarding-done').addEventListener('click', finishOnboarding);
+    // 原生 Escape / 浏览器关闭都触发 close；任何关闭方式都算完成。
+    dialog.addEventListener('close', function () { writeOnboardingState({ onboardingCompleted: true, dismissed: true }); });
+    dialog.addEventListener('cancel', function () { writeOnboardingState({ onboardingCompleted: true, dismissed: true }); });
+    // 无原生 showModal 的环境（如旧 jsdom）也支持 Escape 关闭。
+    dialog.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !(dialog.open === true)) {
+        event.preventDefault();
+        finishOnboarding();
+      }
+    });
+  }
+
+  function maybeOpenOnboarding() {
+    var dialog = $('onboarding-dialog');
+    if (!dialog) return false;
+    var st = readOnboardingState();
+    state.onboardingCompleted = st.onboardingCompleted;
+    state.onboardingDismissed = st.dismissed;
+    if (st.onboardingCompleted || st.dismissed) return false;
+    if (dialog.open === true || dialog.hasAttribute('open')) return false;
+    onboardingStep = 1;
+    renderOnboardingStep();
+    if (typeof dialog.showModal === 'function') {
+      try {
+        dialog.showModal();
+        return true;
+      } catch (error) {
+        dialog.setAttribute('open', '');
+        return true;
+      }
+    }
+    dialog.setAttribute('open', '');
+    return true;
+  }
+
   // ---- 信号伪装 ----
   function fillSignals(cfg) {
     cfg = cfg || {};
-    $('locale-enabled').checked = cfg.localeEnabled === true;
+    var mode = (cfg.localeMode === 'match' || cfg.localeMode === 'custom' || cfg.localeMode === 'off')
+      ? cfg.localeMode : (cfg.localeEnabled === true ? 'custom' : 'off');
+    // P3-GEO-09：checkbox 是总开关，select 选 match / custom；off 时开关关闭。
+    $('locale-enabled').checked = mode !== 'off';
+    if ($('locale-mode')) $('locale-mode').value = mode === 'match' ? 'match' : 'custom';
     $('locale-value').value = cfg.locale || '';
     $('worker-enabled').checked = cfg.workerEnabled !== false;
     $('webrtc-enabled').checked = cfg.webrtcEnabled === true;
@@ -2266,6 +3373,7 @@
     try {
       state.signals = await send('getSignalSpoofConfig');
       fillSignals(state.signals);
+      updateGeoCoverageStatuses();
       await loadDebuggerOptions();
     } catch (error) {
       setStatus('signals-msg', error.message || '读取信号设置失败', 'err');
@@ -2273,8 +3381,11 @@
   }
 
   async function saveSignals() {
+    var localeEnabled = $('locale-enabled').checked;
+    var mode = !localeEnabled ? 'off' : ((($('locale-mode') && $('locale-mode').value) === 'match') ? 'match' : 'custom');
     var payload = {
-      localeEnabled: $('locale-enabled').checked,
+      localeEnabled: localeEnabled && mode === 'custom',
+      localeMode: mode,
       locale: String($('locale-value').value || '').trim(),
       workerEnabled: $('worker-enabled').checked,
       webrtcEnabled: $('webrtc-enabled').checked,
@@ -2284,10 +3395,13 @@
       state.signals = await send('setSignalSpoofConfig', payload);
       fillSignals(state.signals);
       // Accept-Language 只能由网络层改写；在保存时下发一次，而不是每个页面都发。
+      // 只有 custom 模式写请求头：match 模式的语言因站点而异，逐站点请求头改写不在 DNR 能力内。
       await send('setAcceptLanguage', {
-        enabled: state.signals.localeEnabled && !!state.signals.locale,
+        enabled: state.signals.localeMode === 'custom' && state.signals.localeEnabled && !!state.signals.locale,
         locale: state.signals.locale
       }).catch(function () {});
+      state.geoNeedsRefresh = true;
+      updateGeoWarnings();
       setStatus('signals-msg', '已保存，刷新网页后生效', 'ok');
     } catch (error) {
       setStatus('signals-msg', error.message || '保存失败', 'err');
@@ -2775,7 +3889,224 @@
     });
   }
 
+  // ---- P3-ZO-02：同步三后端（Gist / WebDAV / 内置 storage.sync） ----
+  var SYNC_STATE_TEXT = {
+    pristine: '未启用同步（尚未配置）',
+    sync: '同步已启用',
+    conflict: '检测到冲突：远端与本机都有更新',
+    disabled: '同步已关闭（本机配置保留）',
+    unsupported: '当前环境不支持配置同步'
+  };
+
+  function syncBackendOf(st) {
+    if (st && st.syncBackendType === 'webdav') return 'webdav';
+    return 'gist';
+  }
+
+  function syncSyncBackendFields() {
+    var backend = $('sync-backend') ? $('sync-backend').value : 'gist';
+    if ($('sync-gist-fields')) $('sync-gist-fields').hidden = backend !== 'gist';
+    if ($('sync-webdav-fields')) $('sync-webdav-fields').hidden = backend !== 'webdav';
+  }
+
+  function syncArgsFromForm(extra) {
+    var backend = $('sync-backend') ? $('sync-backend').value : 'gist';
+    var saved = state.syncState || {};
+    var args;
+    if (backend === 'webdav') {
+      args = {
+        gistId: String($('sync-webdav-uri') ? $('sync-webdav-uri').value : '').trim(),
+        gistToken: String($('sync-webdav-pass') ? $('sync-webdav-pass').value : ''),
+        username: String($('sync-webdav-user') ? $('sync-webdav-user').value : '').trim(),
+        syncBackendType: 'webdav'
+      };
+      if (!args.gistToken) args.gistToken = saved.gistToken || '';
+    } else {
+      args = {
+        gistId: String($('sync-gist-id') ? $('sync-gist-id').value : '').trim(),
+        gistToken: String($('sync-gist-token') ? $('sync-gist-token').value : ''),
+        syncBackendType: 'gist'
+      };
+      if (!args.gistToken) args.gistToken = saved.gistToken || '';
+      if (backend === 'builtin') args.useBuiltInSync = true;
+    }
+    if (extra) {
+      Object.keys(extra).forEach(function (key) { args[key] = extra[key]; });
+    }
+    return args;
+  }
+
+  function renderSyncState() {
+    var st = state.syncState || {};
+    var opt = st.syncOptions || '';
+    var label = SYNC_STATE_TEXT[opt] || '—';
+    if (opt === 'sync' || opt === 'conflict') label += ' · 后端 ' + syncBackendOf(st);
+    if (st.lastGistCommit) label += ' · 最近提交 ' + st.lastGistCommit;
+    if (opt === 'conflict') label += '。可「从远端恢复」覆盖本机，或「强制以本机覆盖远端」。';
+    if ($('sync-status')) $('sync-status').textContent = label;
+    if ($('sync-force')) $('sync-force').hidden = opt !== 'conflict';
+    if ($('sync-enable')) $('sync-enable').disabled = !!state.syncBusy;
+    if ($('sync-pull')) $('sync-pull').disabled = !!state.syncBusy;
+    if ($('sync-reset')) $('sync-reset').disabled = !!state.syncBusy || opt === 'unsupported';
+    if ($('sync-disable')) $('sync-disable').disabled = !!state.syncBusy || (opt !== 'sync' && opt !== 'conflict');
+  }
+
+  async function loadSyncUi() {
+    try {
+      var st = await send('getState', {
+        syncOptions: '',
+        syncBackendType: '',
+        gistId: '',
+        gistToken: '',
+        syncUsername: '',
+        lastGistCommit: ''
+      });
+      state.syncState = st || {};
+      var backend = syncBackendOf(state.syncState);
+      if ($('sync-backend')) $('sync-backend').value = backend;
+      if ($('sync-gist-id')) $('sync-gist-id').value = state.syncState.gistId || '';
+      if ($('sync-gist-token')) $('sync-gist-token').value = '';
+      if ($('sync-webdav-uri')) $('sync-webdav-uri').value = backend === 'webdav' ? (state.syncState.gistId || '') : '';
+      if ($('sync-webdav-user')) $('sync-webdav-user').value = state.syncState.syncUsername || '';
+      if ($('sync-webdav-pass')) $('sync-webdav-pass').value = '';
+    } catch (error) { /* 读不到同步状态时保持占位文案 */ }
+    syncSyncBackendFields();
+    renderSyncState();
+  }
+
+  async function enableSync(force) {
+    if (state.syncBusy) return;
+    var args = syncArgsFromForm(force ? { force: true } : null);
+    var backend = args.syncBackendType;
+    if (backend === 'webdav') {
+      if (!/^https?:\/\/\S+$/i.test(args.gistId)) { setStatus('sync-msg', 'WebDAV 地址需为 http/https URL', 'err'); return; }
+      if (!args.username) { setStatus('sync-msg', '请填写 WebDAV 用户名', 'err'); return; }
+      if (!args.gistToken) { setStatus('sync-msg', '请填写 WebDAV 密码或 Token（留空时沿用已保存的凭据）', 'err'); return; }
+    } else if (backend === 'gist') {
+      if (!args.gistId) { setStatus('sync-msg', '请填写 Gist ID', 'err'); return; }
+      if (!args.gistToken) { setStatus('sync-msg', '请填写 GitHub Token（留空时沿用已保存的 Token）', 'err'); return; }
+    }
+    state.syncBusy = true;
+    renderSyncState();
+    setStatus('sync-msg', '正在启用同步…', '');
+    try {
+      await send('setOptionsSync', true, args);
+      await loadSyncUi();
+      setStatus('sync-msg', '同步已启用并已推送本机配置', 'ok');
+    } catch (error) {
+      var message = String((error && error.message) || '');
+      if (/conflict/i.test(message)) {
+        state.syncState = state.syncState || {};
+        state.syncState.syncOptions = 'conflict';
+        renderSyncState();
+        setStatus('sync-msg', '检测到冲突：远端与本机都有更新。请选择「从远端恢复」或「强制以本机覆盖远端」', 'err');
+      } else {
+        setStatus('sync-msg', message || '启用同步失败', 'err');
+      }
+    } finally {
+      state.syncBusy = false;
+      renderSyncState();
+    }
+  }
+
+  async function pullFromRemote() {
+    if (state.syncBusy) return;
+    if (!askConfirm('从远端恢复：会用远端配置覆盖本机当前配置（不可撤销）。确定继续吗？')) return;
+    state.syncBusy = true;
+    renderSyncState();
+    setStatus('sync-msg', '正在从远端拉取…', '');
+    try {
+      if ((state.syncState || {}).syncOptions === 'sync') {
+        // 已启用同步时不能重复 init，改为触发一次变更检查（远端有更新会拉取）。
+        await send('checkOptionsSyncChange');
+        setStatus('sync-msg', '已请求检查远端更新', 'ok');
+      } else {
+        await send('setOptionsSync', true, syncArgsFromForm({ force: true }));
+        setStatus('sync-msg', '已从远端恢复配置', 'ok');
+      }
+      await loadSyncUi();
+    } catch (error) {
+      setStatus('sync-msg', (error && error.message) || '从远端恢复失败', 'err');
+    } finally {
+      state.syncBusy = false;
+      renderSyncState();
+    }
+  }
+
+  async function forceOverwriteRemote() {
+    if (state.syncBusy) return;
+    if (!askConfirm('强制以本机覆盖远端：会先清空远端同步存储，再用本机当前配置重新初始化同步。远端数据将被覆盖且不可撤销，确定继续吗？')) return;
+    state.syncBusy = true;
+    renderSyncState();
+    setStatus('sync-msg', '正在覆盖远端…', '');
+    try {
+      var args = syncArgsFromForm();
+      await send('resetOptionsSync', args);
+      await send('setOptionsSync', true, args);
+      await loadSyncUi();
+      setStatus('sync-msg', '已用本机配置覆盖远端', 'ok');
+    } catch (error) {
+      setStatus('sync-msg', (error && error.message) || '覆盖远端失败', 'err');
+    } finally {
+      state.syncBusy = false;
+      renderSyncState();
+    }
+  }
+
+  async function disableSync() {
+    if (state.syncBusy) return;
+    state.syncBusy = true;
+    renderSyncState();
+    setStatus('sync-msg', '正在关闭同步…', '');
+    try {
+      await send('setOptionsSync', false);
+      await loadSyncUi();
+      setStatus('sync-msg', '已关闭同步（本机配置保留）', 'ok');
+    } catch (error) {
+      setStatus('sync-msg', (error && error.message) || '关闭同步失败', 'err');
+    } finally {
+      state.syncBusy = false;
+      renderSyncState();
+    }
+  }
+
+  async function resetSync() {
+    if (state.syncBusy) return;
+    if (!askConfirm('重置同步：会清空远端同步存储并把同步状态恢复为初始（不可撤销）。确定继续吗？')) return;
+    state.syncBusy = true;
+    renderSyncState();
+    setStatus('sync-msg', '正在重置同步…', '');
+    try {
+      var st = state.syncState || {};
+      await send('resetOptionsSync', {
+        gistId: st.gistId || '',
+        gistToken: st.gistToken || '',
+        username: st.syncUsername || '',
+        syncBackendType: st.syncBackendType || 'gist'
+      });
+      await loadSyncUi();
+      setStatus('sync-msg', '已重置同步', 'ok');
+    } catch (error) {
+      setStatus('sync-msg', (error && error.message) || '重置同步失败', 'err');
+    } finally {
+      state.syncBusy = false;
+      renderSyncState();
+    }
+  }
+
+  function bindSyncUi() {
+    if ($('sync-backend')) $('sync-backend').addEventListener('change', syncSyncBackendFields);
+    if ($('sync-enable')) $('sync-enable').addEventListener('click', function () { enableSync(false); });
+    if ($('sync-pull')) $('sync-pull').addEventListener('click', pullFromRemote);
+    if ($('sync-force')) $('sync-force').addEventListener('click', forceOverwriteRemote);
+    if ($('sync-disable')) $('sync-disable').addEventListener('click', disableSync);
+    if ($('sync-reset')) $('sync-reset').addEventListener('click', resetSync);
+    syncSyncBackendFields();
+  }
+
   async function init() {
+    // P3-X01：先按默认（跟随浏览器）应用界面语言，读取设置后再按 uiLanguage 覆盖。
+    applyUiLanguage('');
     try {
       var results = await Promise.all([
         send('getSiteProxyRules'),
@@ -2793,6 +4124,11 @@
       bindCoordinatePaste();
       bindFavorites();
       bindCitySearch();
+      // P3-GEO-06/07/08：每站点位置可视化编辑器、告警、details 覆盖清单、onboarding 绑定。
+      bindSiteLocEditor();
+      bindGeoWarnings();
+      renderGeoCoverage();
+      bindOnboarding();
       bindClearButtons();
       resetProfileForm();
       renderProfiles();
@@ -2807,10 +4143,121 @@
       await loadSignals();
       await loadSwitchProfiles();
       await loadGeneralSettings();
+      await loadSyncUi();
       await loadAbout();
+      // P3-GEO-08：首次打开（未完成且未跳过）显示三步引导；其他加载失败不影响后面调用。
+      maybeOpenOnboarding();
     } catch (error) {
       setStatus('global-msg', error.message || '读取配置失败，请重新打开本页。', 'err');
     }
+  }
+
+  // ---- P3-GEO-02：VPN 同步（独立函数块，只改 #pane-location 的 VPN 同步区） ----
+  var VPN_SYNC_ERROR_TEXT = {
+    IP_DETECTION_FAILED: '公网 IP 检测失败，请检查网络或代理设置。',
+    GEOLOCATION_FAILED: '地理位置查询失败，请稍后重试。',
+    IP_BLOCKED: '检测端点限流，请稍后再试。',
+    NETWORK: '网络请求失败，请检查网络连接。'
+  };
+
+  function vpnSyncEls() {
+    return {
+      enabled: $('geo-vpn-sync-enabled'),
+      now: $('geo-vpn-sync-now'),
+      resync: $('geo-vpn-resync'),
+      disable: $('geo-vpn-sync-disable'),
+      ip: $('geo-vpn-sync-ip'),
+      msg: $('geo-vpn-sync-msg')
+    };
+  }
+
+  function renderVpnSyncStatus(status) {
+    var els = vpnSyncEls();
+    if (!els.enabled) return;
+    var enabled = !!(status && status.enabled);
+    els.enabled.checked = enabled;
+    if (els.ip) els.ip.textContent = '检测到的出口 IP：' + ((status && status.lastSyncedIp) || '—');
+    if (els.now) els.now.hidden = enabled && !!(status && status.lastSyncedIp);
+    if (els.resync) els.resync.hidden = !(enabled && !!(status && status.lastSyncedIp));
+    if (status && status.lastError && status.lastError.code) {
+      setStatus('geo-vpn-sync-msg', VPN_SYNC_ERROR_TEXT[status.lastError.code] || status.lastError.message || 'VPN 同步失败', 'err');
+    }
+  }
+
+  async function refreshVpnSyncStatus() {
+    if (!$('geo-vpn-sync-enabled')) return null;
+    try {
+      var status = await send('vpnSyncStatus');
+      renderVpnSyncStatus(status || {});
+      return status;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  async function runVpnSync(payload) {
+    var els = vpnSyncEls();
+    if (!els.enabled) return;
+    [els.now, els.resync, els.enabled, els.disable].forEach(function (el) { if (el) el.disabled = true; });
+    setStatus('geo-vpn-sync-msg', '正在检测公网 IP 并同步位置…', '');
+    try {
+      var result = await send('SYNC_VPN', payload || {});
+      if (result && result.ok) {
+        setStatus('geo-vpn-sync-msg', '已同步：' + (result.locationName || '') + '（' + (result.lat != null ? Number(result.lat).toFixed(4) : '?') + ', ' + (result.lng != null ? Number(result.lng).toFixed(4) : '?') + '）', 'ok');
+        try {
+          state.geoSpoof = await send('getGeoSpoofConfig');
+          fillGeoSpoof(state.geoSpoof);
+        } catch (e) { /* 忽略刷新失败 */ }
+      } else if (result && result.skipped === 'SUPERSEDED') {
+        setStatus('geo-vpn-sync-msg', '同步期间位置已被手动修改，本次结果未应用。', '');
+      } else {
+        var code = (result && result.code) || 'NETWORK';
+        setStatus('geo-vpn-sync-msg', VPN_SYNC_ERROR_TEXT[code] || (result && result.message) || 'VPN 同步失败', 'err');
+      }
+    } catch (error) {
+      setStatus('geo-vpn-sync-msg', error.message || 'VPN 同步失败', 'err');
+    } finally {
+      [els.now, els.resync, els.enabled, els.disable].forEach(function (el) { if (el) el.disabled = false; });
+      await refreshVpnSyncStatus();
+    }
+  }
+
+  async function disableVpnSyncFromUi() {
+    var els = vpnSyncEls();
+    if (!els.enabled) return;
+    try {
+      await send('DISABLE_VPN_SYNC');
+      setStatus('geo-vpn-sync-msg', '已关闭 VPN 同步并清除缓存。', 'ok');
+      try {
+        state.geoSpoof = await send('getGeoSpoofConfig');
+        fillGeoSpoof(state.geoSpoof);
+      } catch (e) { /* ignore */ }
+    } catch (error) {
+      setStatus('geo-vpn-sync-msg', error.message || '关闭 VPN 同步失败', 'err');
+    }
+    await refreshVpnSyncStatus();
+  }
+
+  function bindVpnSync() {
+    var els = vpnSyncEls();
+    if (!els.enabled) return;
+    els.enabled.addEventListener('change', function () {
+      if (this.checked) {
+        runVpnSync({ enableVpnSync: true, forceRefresh: false });
+      } else {
+        disableVpnSyncFromUi();
+      }
+    });
+    if (els.now) els.now.addEventListener('click', function () { runVpnSync({ enableVpnSync: true, forceRefresh: false }); });
+    if (els.resync) els.resync.addEventListener('click', function () { runVpnSync({ enableVpnSync: true, forceRefresh: true }); });
+    if (els.disable) els.disable.addEventListener('click', disableVpnSyncFromUi);
+    try {
+      if (chrome && chrome.runtime && chrome.runtime.onMessage && typeof chrome.runtime.onMessage.addListener === 'function') {
+        chrome.runtime.onMessage.addListener(function (message) {
+          if (message && message.method === 'vpnSyncUpdated') refreshVpnSyncStatus();
+        });
+      }
+    } catch (e) { /* 测试/旧环境无 runtime.onMessage 时忽略 */ }
   }
 
   // 真实浏览器只会派发一次 DOMContentLoaded；测试环境可能同时收到 jsdom 原生事件与手动派发，
@@ -2840,6 +4287,8 @@
     $('profile-form').addEventListener('submit', saveProfile);
     if ($('profile-type')) $('profile-type').addEventListener('change', syncProfileTypeFields);
     if ($('profile-pac-update')) $('profile-pac-update').addEventListener('click', updatePacProfile);
+    if ($('profile-rulelist-update')) $('profile-rulelist-update').addEventListener('click', updateRuleListProfile);
+    if ($('profile-download-interval')) $('profile-download-interval').addEventListener('change', saveProfileDownloadInterval);
     $('attach-current').addEventListener('click', attachToCurrentProfile);
     $('switch-profile').addEventListener('change', function () {
       resetSwitchForm();
@@ -2897,9 +4346,23 @@
     if ($('geo-debugger-help-dismiss')) {
       $('geo-debugger-help-dismiss').addEventListener('click', dismissDebuggerHelp);
     }
+    // P3-GEO-02：VPN 同步控件（独立绑定块）。
+    bindSyncUi();
+    bindVpnSync();
 
     $('startup-profile').addEventListener('change', function () {
       saveGeneralSettings({ startupProfileName: $('startup-profile').value });
+    });
+    // P3-X01：界面语言切换立即生效；保存失败时回滚到上一个生效值。
+    if ($('ui-language')) $('ui-language').addEventListener('change', async function () {
+      var value = $('ui-language').value || '';
+      var previous = state.uiLanguage || '';
+      applyUiLanguage(value);
+      var saved = await saveGeneralSettings({ uiLanguage: value });
+      if (!saved) {
+        applyUiLanguage(previous);
+        if ($('ui-language')) $('ui-language').value = previous;
+      }
     });
     $('refresh-on-change').addEventListener('change', function () {
       saveGeneralSettings({ refreshOnProfileChange: $('refresh-on-change').checked });

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ZeroOmega · 站点代理与位置伪装</title>
+<title data-i18n="app.title">ZeroOmega · 站点代理与位置伪装</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -474,6 +474,53 @@
   .fav-chip .fav-chip-delete { color: var(--red); }
   .fav-chip .fav-rename-input { height: 30px; width: 150px; padding: 2px 8px; font-size: 13px; border-radius: 999px; }
   .star-btn[aria-pressed="true"] { color: var(--orange); border-color: var(--orange); }
+  /* P3-GEO-06/07/08：告警、每站点位置可视化编辑器、details 覆盖清单、settings 三分组、onboarding dialog */
+  .geo-warnings { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
+  .geo-warning { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); font-size: 13px; color: var(--fg-secondary); line-height: 1.55; }
+  .geo-warning[data-kind="warn"] { border-color: var(--orange); }
+  .geo-warning[data-kind="info"] { border-color: var(--blue); }
+  .geo-warning strong { color: var(--fg); }
+  .geo-warning button { margin-left: auto; flex: 0 0 auto; }
+  .site-loc-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
+  .site-loc-toolbar .site-loc-filter-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg-secondary); }
+  .site-loc-toolbar select { width: auto; min-width: 120px; }
+  .site-loc-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .site-loc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); }
+  .site-loc-patterns { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; grid-column: 1; }
+  .site-loc-pattern { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--fill-soft); font-size: 12px; color: var(--fg); overflow-wrap: anywhere; }
+  .site-loc-location { font-size: 13px; color: var(--fg-secondary); line-height: 1.5; overflow-wrap: anywhere; grid-column: 1; }
+  .site-loc-location strong { color: var(--fg); }
+  .site-loc-badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; grid-column: 2; grid-row: 1; }
+  .site-loc-row-actions { display: flex; gap: 6px; justify-content: flex-end; grid-column: 2; grid-row: 2; }
+  .site-loc-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 12px; font-size: 13px; color: var(--fg-secondary); margin: 8px 0; }
+  .site-loc-editor { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg-elev); }
+  .site-loc-editor h4 { margin-top: 14px; }
+  .site-loc-editor h4:first-child { margin-top: 0; }
+  .site-loc-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .site-loc-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-elev); font-size: 13px; overflow-wrap: anywhere; }
+  .site-loc-chip button { border: 0; background: none; padding: 2px 6px; height: auto; min-width: 0; color: var(--fg-secondary); }
+  .site-loc-search { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin: 8px 0 12px; }
+  .site-loc-search .field { flex: 1 1 240px; margin: 0; }
+  .site-loc-search .geo-results { flex-basis: 100%; margin-top: 4px; }
+  .settings-group { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .settings-group:last-child { border-bottom: 0; padding-bottom: 0; }
+  .settings-group h4 { margin: 0 0 4px; color: var(--fg); font-size: 13.5px; }
+  .settings-group p { margin: 0 0 6px; font-size: 12.5px; color: var(--fg-secondary); line-height: 1.55; }
+  .settings-group a { color: var(--blue); text-decoration: none; font-size: 12.5px; }
+  .settings-group a:hover { text-decoration: underline; }
+  .coverage-groups { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .coverage-group { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--bg-elev); }
+  .coverage-group summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--fg); }
+  .coverage-group .chip { margin-left: 6px; }
+  .coverage-items { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: var(--fg-secondary); line-height: 1.7; columns: 2; }
+  .onboarding-dialog { width: min(560px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 18px; padding: 0; background: var(--bg-elev); color: var(--fg); box-shadow: 0 24px 70px rgba(0, 0, 0, .28); }
+  .onboarding-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+  .onboarding-form { padding: 22px 24px; }
+  .onboarding-kicker { margin: 0 0 6px; font-size: 12px; color: var(--fg-tertiary); letter-spacing: .04em; }
+  .onboarding-step h3 { margin: 0 0 8px; font-size: 18px; }
+  .onboarding-step p { margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--fg-secondary); }
+  .onboarding-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
+  .onboarding-actions .onboarding-skip { margin-right: auto; }
   .about-card ul.about-list { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.75; color: var(--fg-secondary); }
   .about-card ul.about-list li { margin-bottom: 2px; }
   .about-card a { color: var(--blue); text-decoration: none; }
@@ -518,173 +565,192 @@
 </style>
 </head>
 <body>
-  <nav class="sidebar" aria-label="主导航">
+  <nav class="sidebar" aria-label="主导航" data-i18n-aria-label="app.navAria">
     <div class="brand">
       <h1>ZeroOmega</h1>
-      <p>站点代理 · 位置伪装</p>
+      <p data-i18n="app.tagline">站点代理 · 位置伪装</p>
     </div>
     <div class="nav" id="nav">
-      <div class="nav-group">代理</div>
+      <div class="nav-group" data-i18n="nav.group.proxy">代理</div>
       <button class="nav-item" type="button" data-pane="general" aria-current="page">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>
-        <span class="nav-label">常规</span>
+        <span class="nav-label" data-i18n="nav.general">常规</span>
       </button>
       <button class="nav-item" type="button" data-pane="servers">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="4" rx="1"/><rect x="2" y="9" width="12" height="4" rx="1"/></svg>
-        <span class="nav-label">代理服务器</span>
+        <span class="nav-label" data-i18n="nav.servers">代理服务器</span>
         <span class="nav-badge" id="badge-servers">0</span>
       </button>
       <button class="nav-item" type="button" data-pane="rules">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg>
-        <span class="nav-label">站点规则</span>
+        <span class="nav-label" data-i18n="nav.rules">站点规则</span>
         <span class="nav-badge" id="badge-rules">0</span>
       </button>
       <button class="nav-item" type="button" data-pane="switch">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h7M11 5h3M2 11h3M7 11h7"/><circle cx="9.5" cy="5" r="1.6"/><circle cx="5.5" cy="11" r="1.6"/></svg>
-        <span class="nav-label">自动切换</span>
+        <span class="nav-label" data-i18n="nav.switch">自动切换</span>
         <span class="nav-badge" id="badge-switch">0</span>
       </button>
-      <div class="nav-group">位置</div>
+      <div class="nav-group" data-i18n="nav.group.location">位置</div>
       <button class="nav-item" type="button" data-pane="location">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 14s5-4.5 5-8A5 5 0 0 0 3 6c0 3.5 5 8 5 8z"/><circle cx="8" cy="6" r="1.8"/></svg>
-        <span class="nav-label">位置与时区</span>
+        <span class="nav-label" data-i18n="nav.location">位置与时区</span>
       </button>
       <button class="nav-item" type="button" data-pane="signals">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 11l3-4 3 2 3-5 3 7"/></svg>
-        <span class="nav-label">信号伪装</span>
+        <span class="nav-label" data-i18n="nav.signals">信号伪装</span>
       </button>
-      <div class="nav-group">其他</div>
+      <div class="nav-group" data-i18n="nav.group.other">其他</div>
       <button class="nav-item" type="button" data-pane="backup">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2h6l3 3v9H4z"/><path d="M6 9h4M6 11.5h3"/></svg>
-        <span class="nav-label">备份与迁移</span>
+        <span class="nav-label" data-i18n="nav.backup">备份与迁移</span>
       </button>
       <button class="nav-item" type="button" data-pane="about">
         <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 5.2v.6"/></svg>
-        <span class="nav-label">关于</span>
+        <span class="nav-label" data-i18n="nav.about">关于</span>
       </button>
     </div>
-    <div class="sidebar-foot" id="version-line">读取版本…</div>
+    <div class="sidebar-foot" id="version-line" data-i18n="nav.versionLoading">读取版本…</div>
   </nav>
 
   <main class="content">
     <!-- 常规 -->
     <section class="pane" id="pane-general">
       <div class="pane-head">
-        <h2>常规</h2>
-        <p>选择当前生效的代理，并控制站点规则与子资源继承。没有命中站点规则的请求走这里的全局代理。</p>
+        <h2 data-i18n="pane.general.title">常规</h2>
+        <p data-i18n="pane.general.subtitle">选择当前生效的代理，并控制站点规则与子资源继承。没有命中站点规则的请求走这里的全局代理。</p>
       </div>
       <div class="card">
-        <h3>全局代理</h3>
-        <label class="field" for="global-profile"><span>当前使用的代理</span>
+        <h3 data-i18n="general.globalProxy.title">全局代理</h3>
+        <label class="field" for="global-profile"><span data-i18n="general.currentProfile.label">当前使用的代理</span>
           <div class="select"><select id="global-profile"></select></div>
         </label>
         <p id="global-msg" class="msg status-row" role="status" aria-live="polite"></p>
-        <p class="footnote">选「system」会把代理控制权交还给浏览器，此时站点规则不会生效。</p>
+        <p class="footnote" data-i18n="general.globalProxy.footnote">选「system」会把代理控制权交还给浏览器，此时站点规则不会生效。</p>
       </div>
       <div class="card">
-        <h3>开关</h3>
+        <h3 data-i18n="general.switches.title">开关</h3>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="site-proxy-enabled">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">启用站点代理白名单<span class="switch-sub">关闭后所有站点走全局代理</span></span>
+            <span class="switch-text"><span data-i18n="general.siteProxyEnabled.label">启用站点代理白名单</span><span class="switch-sub" data-i18n="general.siteProxyEnabled.sub">关闭后所有站点走全局代理</span></span>
           </label>
         </div>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="subresource-enabled" checked>
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">子资源继承代理<span class="switch-sub">页面引用的第三方脚本、样式、图片沿用页面命中的代理</span></span>
+            <span class="switch-text"><span data-i18n="general.subresource.label">子资源继承代理</span><span class="switch-sub" data-i18n="general.subresource.sub">页面引用的第三方脚本、样式、图片沿用页面命中的代理</span></span>
           </label>
         </div>
         <p id="enabled-msg" class="msg status-row" role="status" aria-live="polite"></p>
       </div>
       <div class="card">
-        <h3>其他设置</h3>
-        <label class="field" for="startup-profile"><span>启动时使用的代理</span>
+        <h3 data-i18n="general.other.title">其他设置</h3>
+        <label class="field" for="ui-language"><span data-i18n="general.language.label">界面语言</span>
+          <div class="select"><select id="ui-language">
+            <option value="" data-i18n="general.language.auto">跟随浏览器</option>
+            <option value="zh_CN">简体中文</option>
+            <option value="zh_TW">繁體中文</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="de">Deutsch</option>
+            <option value="es">Español</option>
+            <option value="fr">Français</option>
+            <option value="id">Bahasa Indonesia</option>
+            <option value="nl">Nederlands</option>
+            <option value="pt_BR">Português (Brasil)</option>
+            <option value="ru">Русский</option>
+            <option value="sv">Svenska</option>
+            <option value="vi">Tiếng Việt</option>
+          </select></div>
+        </label>
+        <p class="field-note" data-i18n="general.language.hint">选择界面显示语言；更改立即生效。「跟随浏览器」会根据浏览器语言自动选择。</p>
+        <label class="field" for="startup-profile"><span data-i18n="general.startupProfile.label">启动时使用的代理</span>
           <div class="select"><select id="startup-profile"></select></div>
         </label>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="refresh-on-change">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">切换代理后刷新当前页<span class="switch-sub">原版 -refreshOnProfileChange</span></span>
+            <span class="switch-text"><span data-i18n="general.refreshOnChange.label">切换代理后刷新当前页</span><span class="switch-sub" data-i18n="general.refreshOnChange.sub">原版 -refreshOnProfileChange</span></span>
           </label>
         </div>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="badge-text">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">图标角标显示代理名<span class="switch-sub">原版 -showResultProfileOnActionBadgeText</span></span>
+            <span class="switch-text"><span data-i18n="general.badgeText.label">图标角标显示代理名</span><span class="switch-sub" data-i18n="general.badgeText.sub">原版 -showResultProfileOnActionBadgeText</span></span>
           </label>
         </div>
         <div class="form-section" style="margin-top: 16px;">
-          <h4>快捷切换列表 <span class="hint">弹出面板中按此顺序显示（可多选）</span></h4>
+          <h4><span data-i18n="general.quickSwitch.title">快捷切换列表</span> <span class="hint" data-i18n="general.quickSwitch.hint">弹出面板中按此顺序显示（可多选）</span></h4>
           <div class="quick-switch-row">
-            <select id="quick-switch-profiles" multiple size="6" aria-label="快捷切换代理列表（多选，顺序即保存顺序）"></select>
+            <select id="quick-switch-profiles" multiple size="6" aria-label="快捷切换代理列表（多选，顺序即保存顺序）" data-i18n-aria-label="general.quickSwitch.ariaLabel"></select>
             <div class="reorder-actions">
-              <button id="quick-switch-up" type="button" class="small">上移</button>
-              <button id="quick-switch-down" type="button" class="small">下移</button>
+              <button id="quick-switch-up" type="button" class="small" data-i18n="general.quickSwitch.up">上移</button>
+              <button id="quick-switch-down" type="button" class="small" data-i18n="general.quickSwitch.down">下移</button>
             </div>
           </div>
-          <p class="field-note">按住 Ctrl / ⌘ 可多选；只有选中的代理会出现在弹出面板的快捷切换里，列表顺序即显示顺序。选中一项后可用「上移 / 下移」调整。</p>
+          <p class="field-note" data-i18n="general.quickSwitch.note">按住 Ctrl / ⌘ 可多选；只有选中的代理会出现在弹出面板的快捷切换里，列表顺序即显示顺序。选中一项后可用「上移 / 下移」调整。</p>
         </div>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="revert-proxy-changes">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">切换代理后还原临时修改<span class="switch-sub">原版 -revertProxyChanges</span></span>
+            <span class="switch-text"><span data-i18n="general.revertProxyChanges.label">切换代理后还原临时修改</span><span class="switch-sub" data-i18n="general.revertProxyChanges.sub">原版 -revertProxyChanges</span></span>
           </label>
         </div>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="confirm-deletion">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">删除前弹出确认<span class="switch-sub">关闭后删除代理、规则或收藏不再询问；原版 -confirmDeletion</span></span>
+            <span class="switch-text"><span data-i18n="general.confirmDeletion.label">删除前弹出确认</span><span class="switch-sub" data-i18n="general.confirmDeletion.sub">关闭后删除代理、规则或收藏不再询问；原版 -confirmDeletion</span></span>
           </label>
         </div>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="show-external-profile">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">在弹出面板显示外部配置开关<span class="switch-sub">原版 -showExternalProfile</span></span>
+            <span class="switch-text"><span data-i18n="general.showExternalProfile.label">在弹出面板显示外部配置开关</span><span class="switch-sub" data-i18n="general.showExternalProfile.sub">原版 -showExternalProfile</span></span>
           </label>
         </div>
-        <label class="field" for="custom-css" style="margin-top: 14px;"><span>自定义 CSS <span class="hint">原版 -customCss，仅保存在本机</span></span>
-          <textarea id="custom-css" rows="3" spellcheck="false" placeholder="例如：.card { border-radius: 16px; }"></textarea>
+        <label class="field" for="custom-css" style="margin-top: 14px;"><span><span data-i18n="general.customCss.label">自定义 CSS</span> <span class="hint" data-i18n="general.customCss.hint">原版 -customCss，仅保存在本机</span></span>
+          <textarea id="custom-css" rows="3" spellcheck="false" placeholder="例如：.card { border-radius: 16px; }" data-i18n-placeholder="general.customCss.placeholder"></textarea>
         </label>
         <div class="actions" style="margin-top: 8px;">
-          <button id="custom-css-save" type="button">保存自定义 CSS</button>
-          <button id="custom-css-clear" type="button">清空自定义 CSS</button>
+          <button id="custom-css-save" type="button" data-i18n="general.customCss.save">保存自定义 CSS</button>
+          <button id="custom-css-clear" type="button" data-i18n="general.customCss.clear">清空自定义 CSS</button>
         </div>
         <div class="form-section" style="margin-top: 16px;">
-          <h4>键盘快捷键</h4>
+          <h4 data-i18n="general.shortcuts.title">键盘快捷键</h4>
           <ul id="shortcut-list" class="quick-list"><li>读取中…</li></ul>
           <div class="actions" style="margin-top: 4px;">
-            <button id="open-shortcuts" type="button" class="small">打开浏览器快捷键设置</button>
+            <button id="open-shortcuts" type="button" class="small" data-i18n="general.shortcuts.open">打开浏览器快捷键设置</button>
           </div>
           <p class="field-note">Chrome 不允许扩展自行修改快捷键，这里只读展示；如需调整，请在 <code>chrome://extensions/shortcuts</code> 中设置。</p>
         </div>
         <p id="general-settings-msg" class="msg status-row" role="status" aria-live="polite"></p>
       </div>
       <div class="card" id="card-appearance">
-        <h3>外观与调试</h3>
-        <label class="field" for="theme-select"><span>主题</span>
+        <h3 data-i18n="general.appearance.title">外观与调试</h3>
+        <label class="field" for="theme-select"><span data-i18n="general.theme.label">主题</span>
           <div class="select"><select id="theme-select">
-            <option value="system">跟随系统</option>
-            <option value="light">浅色</option>
-            <option value="dark">深色</option>
+            <option value="system" data-i18n="general.theme.system">跟随系统</option>
+            <option value="light" data-i18n="general.theme.light">浅色</option>
+            <option value="dark" data-i18n="general.theme.dark">深色</option>
           </select></div>
         </label>
-        <p class="field-note">默认跟随系统的浅色 / 深色设置；手动选择后会记住在本机。</p>
+        <p class="field-note" data-i18n="general.theme.note">默认跟随系统的浅色 / 深色设置；手动选择后会记住在本机。</p>
         <div class="switch-row">
           <label class="switch">
             <input type="checkbox" id="debug-logging">
             <span class="track" aria-hidden="true"></span>
-            <span class="switch-text">记录调试日志<span class="switch-sub">写入本机浏览器存储，不会上传或联网；日志只用于排查问题</span></span>
+            <span class="switch-text"><span data-i18n="general.debugLogging.label">记录调试日志</span><span class="switch-sub" data-i18n="general.debugLogging.sub">写入本机浏览器存储，不会上传或联网；日志只用于排查问题</span></span>
           </label>
         </div>
-        <label class="field" for="verbosity-level" id="verbosity-level-field" hidden><span>日志详细程度</span>
+        <label class="field" for="verbosity-level" id="verbosity-level-field" hidden><span data-i18n="general.verbosity.label">日志详细程度</span>
           <div class="select"><select id="verbosity-level">
             <option value="ERROR">ERROR（仅错误）</option>
             <option value="WARN">WARN（警告与错误）</option>
@@ -700,8 +766,8 @@
     <!-- 代理服务器 -->
     <section class="pane" id="pane-servers" hidden>
       <div class="pane-head">
-        <h2>代理服务器</h2>
-        <p>填写自己的代理地址。支持 HTTP、HTTPS、SOCKS4、SOCKS5，可只对特定协议生效。</p>
+        <h2 data-i18n="pane.servers.title">代理服务器</h2>
+        <p data-i18n="pane.servers.subtitle">填写自己的代理地址。支持 HTTP、HTTPS、SOCKS4、SOCKS5，可只对特定协议生效。</p>
       </div>
       <div class="card">
         <h3 id="profile-form-title">添加代理</h3>
@@ -716,6 +782,7 @@
                 <option value="PacProfile">PAC 脚本（pacUrl）</option>
                 <option value="SwitchProfile">自动切换（规则链）</option>
                 <option value="VirtualProfile">虚拟代理（转发到另一代理）</option>
+                <option value="RuleListProfile">规则列表订阅（RuleList）</option>
               </select></div>
             </label>
           </div>
@@ -756,6 +823,41 @@
             <div class="actions" style="margin-top: 10px;">
               <button id="profile-pac-update" type="button" class="small" disabled title="保存 PAC 情景模式后可用">立即更新</button>
               <span id="profile-pac-msg" class="msg" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+
+          <div id="profile-rulelist-fields" class="form-section" hidden>
+            <label class="field" for="profile-source-url"><span>订阅地址（http/https URL，可留空手写规则）</span>
+              <input id="profile-source-url" type="text" autocomplete="off" spellcheck="false" placeholder="https://example.com/rules.txt">
+            </label>
+            <div class="grid form-grid" style="margin-top: 14px;">
+              <label class="field" for="profile-format"><span>规则列表格式</span>
+                <div class="select"><select id="profile-format">
+                  <option value="Switchy">Switchy</option>
+                  <option value="AutoProxy">AutoProxy</option>
+                  <option value="Omega">Omega</option>
+                </select></div>
+              </label>
+              <label class="field" for="profile-match-profile"><span>命中规则时使用</span>
+                <div class="select"><select id="profile-match-profile"></select></div>
+              </label>
+              <label class="field" for="profile-default-profile"><span>未命中 / 兜底时使用</span>
+                <div class="select"><select id="profile-default-profile"></select></div>
+              </label>
+            </div>
+            <label class="field" for="profile-rule-text" style="margin-top: 14px;"><span>规则文本（保存时保留；点「立即更新」会从订阅地址下载并覆盖）</span>
+              <textarea id="profile-rule-text" rows="8" spellcheck="false" placeholder="example.com proxy&#10;||example.org proxy"></textarea>
+            </label>
+            <label class="field" for="profile-headers" style="margin-top: 14px;"><span>自定义请求头（每行一个 <code>Name: Value</code>，可留空）</span>
+              <textarea id="profile-headers" rows="2" spellcheck="false" placeholder="Authorization: Bearer ..."></textarea>
+            </label>
+            <label class="field" for="profile-download-interval" style="margin-top: 14px;"><span>定时更新周期（分钟，0 表示从不自动拉取；对所有订阅生效，默认 1440）</span>
+              <input id="profile-download-interval" type="number" min="0" max="10080" step="1" inputmode="numeric" placeholder="1440">
+            </label>
+            <p class="field-note" id="profile-rulelist-note">订阅由后台按周期下载（<code>-downloadInterval</code>）；下载失败会保留旧规则列表，HTTP 错误 / 内容类型不符合都会拒绝覆盖。订阅地址不可填写 <code>file://</code>。</p>
+            <div class="actions" style="margin-top: 10px;">
+              <button id="profile-rulelist-update" type="button" class="small" disabled title="保存规则列表情景模式后可用">立即更新</button>
+              <span id="profile-rulelist-msg" class="msg" role="status" aria-live="polite"></span>
             </div>
           </div>
 
@@ -836,7 +938,7 @@
           </div>
 
           <div class="actions">
-            <button id="profile-save" class="primary" type="submit">保存代理</button>
+            <button id="profile-save" class="primary" type="submit" data-i18n="servers.save">保存代理</button>
             <button id="profile-cancel" type="button" hidden>取消编辑</button>
             <span id="profile-msg" class="msg" role="status" aria-live="polite"></span>
           </div>
@@ -848,9 +950,9 @@
     <!-- 站点规则 -->
     <section class="pane" id="pane-rules" hidden>
       <div class="pane-head">
-        <h2>站点规则</h2>
-        <p>为指定站点选择代理，优先级高于全局代理与自动切换规则。</p>
-        <p class="footnote priority-note" id="rules-priority-note">优先级：<strong>站点规则 &gt; 自动切换规则 &gt; 全局代理</strong>。站点命中这里的一条规则后，不再查看自动切换规则；都没有命中时才走全局代理。</p>
+        <h2 data-i18n="pane.rules.title">站点规则</h2>
+        <p data-i18n="pane.rules.subtitle">为指定站点选择代理，优先级高于全局代理与自动切换规则。</p>
+        <p class="footnote priority-note" id="rules-priority-note" data-i18n-html="rules.priorityNote">优先级：<strong>站点规则 &gt; 自动切换规则 &gt; 全局代理</strong>。站点命中这里的一条规则后，不再查看自动切换规则；都没有命中时才走全局代理。</p>
       </div>
       <div class="card">
         <h3 id="rule-form-title">添加规则</h3>
@@ -886,7 +988,7 @@
             <textarea id="paths" rows="2" spellcheck="false" placeholder="/news/*&#10;/docs/*"></textarea>
           </label>
           <div class="actions">
-            <button id="save" class="primary" type="submit">添加规则</button>
+            <button id="save" class="primary" type="submit" data-i18n="rules.save">添加规则</button>
             <button id="cancel" type="button" hidden>取消编辑</button>
             <button id="attach-current" type="button" hidden>附加到当前 profile</button>
             <span id="form-msg" class="msg" role="status" aria-live="polite"></span>
@@ -917,9 +1019,9 @@
     <!-- 自动切换 -->
     <section class="pane" id="pane-switch" hidden>
       <div class="pane-head">
-        <h2>自动切换</h2>
-        <p>SwitchProfile 的规则：按条件匹配请求并选择代理。命中的规则优先于默认代理，但仍排在站点规则之后。</p>
-        <p class="footnote priority-note" id="switch-priority-note">优先级：<strong>站点规则 &gt; 自动切换规则 &gt; 全局代理</strong>。某站点若已命中「站点规则」页里的规则，这里的自动切换规则对该站点不生效；这里按顺序匹配，全部不命中时使用下方兜底代理。</p>
+        <h2 data-i18n="pane.switch.title">自动切换</h2>
+        <p data-i18n="pane.switch.subtitle">SwitchProfile 的规则：按条件匹配请求并选择代理。命中的规则优先于默认代理，但仍排在站点规则之后。</p>
+        <p class="footnote priority-note" id="switch-priority-note" data-i18n-html="switch.priorityNote">优先级：<strong>站点规则 &gt; 自动切换规则 &gt; 全局代理</strong>。某站点若已命中「站点规则」页里的规则，这里的自动切换规则对该站点不生效；这里按顺序匹配，全部不命中时使用下方兜底代理。</p>
       </div>
       <div class="card">
         <h3>选择情景模式</h3>
@@ -944,7 +1046,7 @@
             <input id="switch-new-name" type="text" autocomplete="off" spellcheck="false" placeholder="例如 工作网络">
           </label>
           <div class="actions" style="margin-top: 22px;">
-            <button id="switch-create" type="button">新建 SwitchProfile</button>
+            <button id="switch-create" type="button" data-i18n="switch.create">新建 SwitchProfile</button>
           </div>
         </div>
         <p class="footnote">新建后是一个空的自动切换情景模式，兜底默认 direct，可在下方逐条添加规则；随后到「常规」把全局代理切到它即可生效。</p>
@@ -976,7 +1078,7 @@
             <div class="select"><select id="switch-target"></select></div>
           </label>
           <div class="actions">
-            <button id="switch-add" class="primary" type="submit">添加规则</button>
+            <button id="switch-add" class="primary" type="submit" data-i18n="switch.add">添加规则</button>
             <button id="switch-cancel" type="button" hidden>取消编辑</button>
             <span id="switch-msg" class="msg" role="status" aria-live="polite"></span>
           </div>
@@ -987,8 +1089,24 @@
     <!-- 位置与时区 -->
     <section class="pane" id="pane-location" hidden>
       <div class="pane-head">
-        <h2>位置与时区</h2>
-        <p>让网页读到的地理位置、时区与语言与你选择的地区一致，避免与代理出口 IP 冲突。</p>
+        <h2 data-i18n="pane.location.title">位置与时区</h2>
+        <p data-i18n="pane.location.subtitle">让网页读到的地理位置、时区与语言与你选择的地区一致，避免与代理出口 IP 冲突。</p>
+      </div>
+      <!-- P3-GEO-07：main 页四项告警（启用但无坐标 / 改后需刷新 / 受限页面 / 注入警告） -->
+      <div class="geo-warnings" id="geo-warnings" aria-live="polite">
+        <div class="geo-warning" id="warning-no-location" data-warning="warning_noLocationSet" data-kind="warn" hidden>
+          <span><strong>尚未设置位置坐标：</strong>位置伪装已启用，但当前没有可用的坐标（0, 0 或为空）。请填写纬度与经度，或从上方城市搜索 / 收藏中选择位置。</span>
+          <button id="warning-no-location-action" type="button" class="small">去填写坐标</button>
+        </div>
+        <div class="geo-warning" id="warning-refresh" data-warning="warning_refreshPage" data-kind="info" hidden>
+          <span><strong>需要刷新页面：</strong>设置已保存。已打开的网页需要刷新后才会使用新的位置 / 时区 / 信号设置。</span>
+        </div>
+        <div class="geo-warning" id="restricted-page-notice" data-warning="restrictedPageNotice" data-kind="info">
+          <span><strong>受限页面无法注入：</strong>chrome://、Chrome 网上应用店、其他扩展页面与内置 PDF 查看器等受浏览器保护的页面不会应用位置与信号伪装。</span>
+        </div>
+        <div class="geo-warning" id="injection-warning" data-warning="injectionWarning" data-kind="warn" hidden>
+          <span><strong>注入警告：</strong>当前作用范围可能不会在任何页面注入（白名单为空），或注入被页面安全策略阻止。请检查作用范围与扩展权限。</span>
+        </div>
       </div>
       <div class="card">
         <h3>开关</h3>
@@ -1000,6 +1118,24 @@
           </label>
         </div>
       </div>
+      <div class="card" id="vpn-sync-card">
+        <h3>VPN 同步</h3>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="geo-vpn-sync-enabled" aria-describedby="geo-vpn-sync-help">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">同步 VPN 出口位置<span class="switch-sub">开启后，用公网出口 IP 查询到的位置自动更新上方坐标与时区</span></span>
+          </label>
+        </div>
+        <p id="geo-vpn-sync-help" class="field-note">检测时依次尝试 checkip.amazonaws.com、cloudflare、whatismyip.akamai.com、api.ipify.org 获取公网 IP，再由 geojs、freeipapi、reallyfreegeoip、ipinfo 解析位置。只在点击下方按钮、开启同步后发生代理切换或页面活动时联网；关闭后不再检测。</p>
+        <div class="actions">
+          <button id="geo-vpn-sync-now" type="button" class="primary" title="检测当前公网出口 IP 并同步位置">立即同步</button>
+          <button id="geo-vpn-resync" type="button" title="忽略缓存，重新检测出口 IP 并同步位置" hidden>重新同步</button>
+          <button id="geo-vpn-sync-disable" type="button" title="关闭 VPN 同步并清除已缓存的 IP 位置">关闭同步</button>
+        </div>
+        <p id="geo-vpn-sync-ip" class="field-note" role="status" aria-live="polite">检测到的出口 IP：—</p>
+        <p id="geo-vpn-sync-msg" class="msg" role="status" aria-live="polite"></p>
+      </div>
       <div class="card" id="geo-search-card">
         <h3>城市搜索</h3>
         <p class="field-note">输入城市名（至少 3 个字符）查询 OpenStreetMap Nominatim；点击结果会把名称与 5 位小数坐标显示在下方列表，并填入「坐标」卡片的纬度 / 经度输入框（仍可手工微调）。搜索只在你点击「搜索」或选择结果时向 <code>nominatim.openstreetmap.org</code> 发送查询文本 / 坐标，详见「关于 → 外发请求」。</p>
@@ -1007,8 +1143,8 @@
           <label class="field" for="geo-search"><span>城市名（中文 / 英文均可）</span>
             <input id="geo-search" type="search" autocomplete="off" spellcheck="false" placeholder="例如：Tokyo、上海、New York" aria-describedby="geo-search-status">
           </label>
-          <button id="geo-search-submit" type="submit" class="primary">搜索</button>
-          <button id="geo-search-clear" type="button">清空结果</button>
+          <button id="geo-search-submit" type="submit" class="primary" data-i18n="location.search">搜索</button>
+          <button id="geo-search-clear" type="button" data-i18n="location.searchClear">清空结果</button>
         </form>
         <p id="geo-search-status" class="msg status-row" role="status" aria-live="polite"></p>
         <ul id="geo-search-results" class="geo-results" role="list" aria-label="城市搜索结果"></ul>
@@ -1031,8 +1167,8 @@
         </div>
         <p id="coordsPasteHint" class="field-note coords-paste-hint" role="status" aria-live="polite">可直接粘贴「纬度, 经度」、度分秒（如 40°42′46″N 74°00′21″W）或 geohash（如 dr5reg），会自动识别并填入两个输入框；无法识别的文本按普通粘贴处理。</p>
         <div class="actions">
-          <button id="geo-save" class="primary" type="button">保存</button>
-          <button id="geo-clear" type="button">清除伪装</button>
+          <button id="geo-save" class="primary" type="button" data-i18n="location.save">保存</button>
+          <button id="geo-clear" type="button" data-i18n="location.clearSpoof">清除伪装</button>
           <span id="geo-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
       </div>
@@ -1049,9 +1185,83 @@
           <textarea id="geo-scope-list" rows="2" spellcheck="false"></textarea>
         </label>
       </div>
+      <!-- P3-GEO-06：每站点位置可视化编辑器（列表屏 + Sites 多 chip + Location 复用搜索/收藏 + 8 错误码 + 每行状态） -->
+      <div class="card" id="site-loc-card">
+        <h3>每站点位置 <span class="chip" id="site-loc-count">0 / 50</span></h3>
+        <p class="field-note">为特定站点设置独立的位置与时区，覆盖上方主位置；更具体的站点优先。每行显示站点、地点、来源与当前状态，可按状态筛选。</p>
+        <div class="site-loc-toolbar">
+          <button id="site-loc-add" type="button" class="primary" data-i18n="location.siteLocAdd">＋ 添加站点位置</button>
+          <label class="site-loc-filter-label" for="site-loc-filter">筛选视图
+            <select id="site-loc-filter">
+              <option value="all">全部</option>
+              <option value="active">已生效</option>
+              <option value="some">部分页面</option>
+              <option value="unused">未启用</option>
+            </select>
+          </label>
+          <span id="site-loc-list-status" class="msg" role="status" aria-live="polite"></span>
+        </div>
+        <div class="site-loc-main" id="site-loc-main-summary" data-source="srcMain">
+          <span>主位置（默认，所有站点回落使用）</span>
+          <span class="chip site-loc-source" id="site-loc-main-source">主位置</span>
+          <span class="chip site-loc-status" id="site-loc-main-status">未启用</span>
+        </div>
+        <p id="site-loc-empty" class="empty">还没有每站点位置。点击「添加站点位置」为特定站点设置独立的位置与时区。</p>
+        <ul id="site-loc-list" class="site-loc-list" role="list" aria-label="每站点位置列表"></ul>
+        <div id="site-loc-editor" class="site-loc-editor" hidden>
+          <h4 id="site-loc-editor-title">添加站点位置</h4>
+          <label class="field" for="site-loc-sites-input"><span>Sites（站点）— 逗号或回车添加为多个 chip；geosite: 与 list: 令牌各算一个站点，最多 10 个</span>
+            <input id="site-loc-sites-input" type="text" autocomplete="off" spellcheck="false" placeholder="twitch.tv, *.example.com, geosite:netflix, list:https://...">
+          </label>
+          <div class="site-loc-chips" id="site-loc-chips" role="list" aria-label="已添加的站点"></div>
+          <div class="actions" style="margin-top: 8px;">
+            <button id="site-loc-chip-add" type="button" class="small">添加站点令牌</button>
+            <span id="site-loc-sites-count" class="field-note" role="status" aria-live="polite">0 / 10 个站点</span>
+          </div>
+          <h4>Location（位置）</h4>
+          <p class="field-note">可直接填写经纬度，也可复用上方城市搜索或从收藏选择；保存时由后台重新校验并解析时区。</p>
+          <div class="site-loc-search">
+            <label class="field" for="site-loc-search-input"><span>城市搜索（复用 Nominatim，点结果填入下方坐标）</span>
+              <input id="site-loc-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="至少 3 个字符，例如 Tokyo">
+            </label>
+            <button id="site-loc-search-btn" type="button">搜索</button>
+            <span id="site-loc-search-status" class="msg status-row" role="status" aria-live="polite"></span>
+            <ul id="site-loc-search-results" class="geo-results" role="list" aria-label="站点位置城市搜索结果"></ul>
+          </div>
+          <div class="grid">
+            <label class="field" for="site-loc-lat"><span>纬度（-90 ~ 90）</span>
+              <input id="site-loc-lat" type="number" step="any" min="-90" max="90" inputmode="decimal" placeholder="35.6762">
+            </label>
+            <label class="field" for="site-loc-lng"><span>经度（-180 ~ 180）</span>
+              <input id="site-loc-lng" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="139.6503">
+            </label>
+            <label class="field" for="site-loc-accuracy"><span>精度（米）</span>
+              <input id="site-loc-accuracy" type="number" step="1" min="0" inputmode="decimal" value="10">
+            </label>
+            <label class="field" for="site-loc-tz-offset"><span>时区偏移（UTC 小时，-12 ~ 14）</span>
+              <input id="site-loc-tz-offset" type="number" step="0.5" min="-12" max="14" inputmode="decimal" value="0">
+            </label>
+            <label class="field" for="site-loc-timezone"><span>IANA 时区（可选，如 Asia/Tokyo；填写后优先于数字偏移）</span>
+              <input id="site-loc-timezone" type="text" autocomplete="off" spellcheck="false" placeholder="Asia/Tokyo">
+            </label>
+            <label class="field" for="site-loc-favorite"><span>从收藏选择（填充坐标与标签）</span>
+              <select id="site-loc-favorite"><option value="">不使用收藏</option></select>
+            </label>
+          </div>
+          <label class="field" for="site-loc-label" style="margin-top: 12px;"><span>标签（可选，显示在列表与提示中）</span>
+            <input id="site-loc-label" type="text" autocomplete="off" spellcheck="false" placeholder="Tokyo office">
+          </label>
+          <div class="actions">
+            <button id="site-loc-use-main" type="button" class="small">使用主位置坐标</button>
+            <button id="site-loc-save" type="button" class="primary" data-i18n="location.siteLocSave">保存站点位置</button>
+            <button id="site-loc-cancel" type="button" data-i18n="location.siteLocCancel">取消</button>
+            <span id="site-loc-msg" class="msg" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+      </div>
       <div class="card">
-        <h3>每站点位置</h3>
-        <p class="footnote">每行一条：站点（多个用逗号） | 纬度 | 经度 | 时区偏移 | 精度 | 标签。更具体的站点优先。</p>
+        <h3>每站点位置（文本兼容）</h3>
+        <p class="footnote">兼容输入，仍被保存流程读取与回填：每行一条：站点（多个用逗号） | 纬度 | 经度 | 时区偏移 | 精度 | 标签。可视化编辑器保存时会同步更新此文本；直接编辑此文本后点「保存」也按原协议生效。</p>
         <textarea id="geo-site-locations" rows="3" spellcheck="false" placeholder="twitch.tv | 19.43 | -99.13 | -6 | 20 | Mexico City"></textarea>
       </div>
       <div class="card" id="geo-favorites-card">
@@ -1069,8 +1279,27 @@
     <!-- 信号伪装 -->
     <section class="pane" id="pane-signals" hidden>
       <div class="pane-head">
-        <h2>信号伪装</h2>
-        <p>位置之外，浏览器还会通过语言、Worker、WebRTC 等渠道泄露真实地区。这里逐项对齐。</p>
+        <h2 data-i18n="pane.signals.title">信号伪装</h2>
+        <p data-i18n="pane.signals.subtitle">位置之外，浏览器还会通过语言、Worker、WebRTC 等渠道泄露真实地区。这里逐项对齐。</p>
+      </div>
+      <!-- P3-GEO-07：settings 三分组（What sites see / Advanced / General）导航，落在现有 pane -->
+      <div class="card" id="geo-settings-groups">
+        <h3>设置分组</h3>
+        <div class="settings-group" id="settings-group-what" data-settings-group="what-sites-see">
+          <h4>What sites see（站点看到什么）</h4>
+          <p>位置、时区、每站点位置、语言、Worker、WebRTC 与反指纹：这些设置决定网页实际读到的信号。</p>
+          <a href="#location">前往「位置与时区」设置</a>
+        </div>
+        <div class="settings-group" id="settings-group-advanced" data-settings-group="advanced">
+          <h4>Advanced（高级）</h4>
+          <p>引擎级时区（实验，需要 Chrome 调试器权限）、调试日志与日志详细程度（在「常规」中设置）。</p>
+          <a href="#location">查看引擎级时区与注入项覆盖清单（本页下方）</a>
+        </div>
+        <div class="settings-group" id="settings-group-general" data-settings-group="general">
+          <h4>General（通用）</h4>
+          <p>外观主题、界面语言、调试日志开关与详细程度、备份与迁移。</p>
+          <a href="#general">前往「常规」设置</a>
+        </div>
       </div>
       <div class="card">
         <h3>语言</h3>
@@ -1081,7 +1310,14 @@
             <span class="switch-text">伪装语言<span class="switch-sub">同时改写 navigator.language、Intl 默认区域与 Accept-Language 请求头</span></span>
           </label>
         </div>
-        <label class="field" for="locale-value" style="margin-top: 14px;"><span>语言标签（留空则按上方时区推断）</span>
+        <!-- P3-GEO-09：语言来源三态 —— 关闭 / match（按伪时区自动匹配）/ custom（手填标签） -->
+        <label class="field" for="locale-mode" style="margin-top: 14px;"><span>语言来源</span>
+          <select id="locale-mode">
+            <option value="match">按伪时区自动匹配（match）</option>
+            <option value="custom">自定义语言标签（custom）</option>
+          </select>
+        </label>
+        <label class="field" for="locale-value" style="margin-top: 14px;"><span>语言标签（custom 模式使用；match 模式按上方时区与每站点位置时区推断）</span>
           <input id="locale-value" type="text" autocomplete="off" spellcheck="false" placeholder="zh-CN / en-US / ja-JP">
         </label>
       </div>
@@ -1110,7 +1346,7 @@
         </div>
         <p id="signals-msg" class="msg status-row" role="status" aria-live="polite"></p>
         <div class="actions">
-          <button id="signals-save" class="primary" type="button">保存</button>
+          <button id="signals-save" class="primary" type="button" data-i18n="signals.save">保存</button>
         </div>
       </div>
       <!-- P2-GEO-01：引擎级时区（Chrome debugger / CDP），默认关闭；仅 Chromium 生效 -->
@@ -1132,21 +1368,27 @@
         </div>
         <p id="geo-debugger-msg" class="msg status-row" role="status" aria-live="polite">引擎级时区未启用（HTTP 时间头与 DNS 层不在范围）</p>
       </div>
+      <!-- P3-GEO-07：Protection Details 覆盖清单（8 组 71 项；由本版本注入层能力表列出） -->
+      <div class="card" id="geo-coverage-card">
+        <h3>Protection Details · 当前生效的覆盖清单 <span class="chip" id="geo-coverage-count">0 / 71 项</span></h3>
+        <p class="field-note">以下 8 组共 71 项是本版本注入层覆盖的 API 与信号。位置伪装总开关关闭时不会注入；语言、Worker、WebRTC 与反指纹还需在「信号伪装」中各自开关。实际是否在某页面生效还取决于作用范围与页面是否为受限页面。</p>
+        <div class="coverage-groups" id="geo-coverage-groups" role="list" aria-label="API 覆盖清单"></div>
+      </div>
     </section>
 
     <!-- 备份 -->
     <section class="pane" id="pane-backup" hidden>
       <div class="pane-head">
-        <h2>备份与迁移</h2>
-        <p>导出全部配置（代理、站点规则、位置伪装）为 JSON；粘贴后导入，无效项自动跳过。</p>
+        <h2 data-i18n="pane.backup.title">备份与迁移</h2>
+        <p data-i18n="pane.backup.subtitle">导出全部配置（代理、站点规则、位置伪装）为 JSON；粘贴后导入，无效项自动跳过。</p>
       </div>
       <div class="card">
         <h3>配置 JSON</h3>
         <textarea id="backup" rows="10" spellcheck="false" placeholder="导出的 JSON 会显示在这里，或粘贴要导入的 JSON"></textarea>
         <div class="actions">
-          <button id="export-all" class="primary" type="button">导出全部</button>
-          <button id="copy-all" type="button">复制</button>
-          <button id="import-all" type="button">导入</button>
+          <button id="export-all" class="primary" type="button" data-i18n="backup.exportAll">导出全部</button>
+          <button id="copy-all" type="button" data-i18n="backup.copyAll">复制</button>
+          <button id="import-all" type="button" data-i18n="backup.importAll">导入</button>
           <span id="backup-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
       </div>
@@ -1154,8 +1396,8 @@
         <h3>备份文件</h3>
         <p class="field-note">下载会把上方全部配置保存为 <code>zeroomega-backup-日期.json</code> 文件；选择文件导入会读取 JSON 并沿用与「导入」相同的合并与分类提示（格式错误、文件读取失败、部分跳过）。</p>
         <div class="actions">
-          <button id="download-backup" type="button">下载备份文件</button>
-          <button id="import-file-btn" type="button">选择文件导入</button>
+          <button id="download-backup" type="button" data-i18n="backup.downloadFile">下载备份文件</button>
+          <button id="import-file-btn" type="button" data-i18n="backup.importFile">选择文件导入</button>
           <input id="import-file" type="file" accept="application/json,.json" hidden>
         </div>
         <p id="backup-file-msg" class="msg status-row" role="status" aria-live="polite"></p>
@@ -1166,9 +1408,9 @@
           <div class="select"><select id="backup-profile-select"></select></div>
         </label>
         <div class="actions">
-          <button id="export-profile" type="button">导出此情景模式（JSON）</button>
-          <button id="export-pac" type="button">导出 PAC</button>
-          <button id="export-rulelist" type="button">导出旧规则列表</button>
+          <button id="export-profile" type="button" data-i18n="backup.exportProfile">导出此情景模式（JSON）</button>
+          <button id="export-pac" type="button" data-i18n="backup.exportPac">导出 PAC</button>
+          <button id="export-rulelist" type="button" data-i18n="backup.exportRuleList">导出旧规则列表</button>
         </div>
         <p class="field-note">导出的内容会显示在上方「配置 JSON」文本框。「导出 PAC」生成当前情景模式的 PAC 脚本；「导出旧规则列表」仅适用于自动切换 / 虚拟代理等规则列表。</p>
         <p id="profile-export-msg" class="msg status-row" role="status" aria-live="polite"></p>
@@ -1176,18 +1418,64 @@
           <textarea id="profile-import-text" rows="4" spellcheck="false" placeholder='{"name":"我的代理","profileType":"FixedProfile","fallbackProxy":{"scheme":"http","host":"127.0.0.1","port":7890}}'></textarea>
         </label>
         <div class="actions">
-          <button id="import-profile" type="button">导入粘贴的情景模式</button>
+          <button id="import-profile" type="button" data-i18n="backup.importProfile">导入粘贴的情景模式</button>
           <span id="profile-import-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
         <p class="field-note">只导入一个情景模式；同名的自定义情景模式会被拒绝覆盖（请先改名或删除旧的），内置代理不可覆盖。每个情景模式行上的「导出」按钮也能生成同样的 JSON。</p>
+      </div>
+      <div class="card">
+        <h3>同步（Gist / WebDAV / 内置 storage.sync）</h3>
+        <p class="field-note">同步会把整份配置推到远端并在多设备间拉取。不配置则不启用；离线或下载失败时保留本机配置。</p>
+        <div class="grid form-grid">
+          <label class="field" for="sync-backend"><span>同步后端</span>
+            <div class="select"><select id="sync-backend">
+              <option value="gist">GitHub Gist</option>
+              <option value="webdav">WebDAV</option>
+              <option value="builtin">浏览器内置 storage.sync</option>
+            </select></div>
+          </label>
+        </div>
+        <div id="sync-gist-fields">
+          <div class="grid form-grid" style="margin-top: 14px;">
+            <label class="field" for="sync-gist-id"><span>Gist ID（或新建 Gist 的 URL）</span>
+              <input id="sync-gist-id" type="text" autocomplete="off" spellcheck="false" placeholder="例如 0123456789abcdef">
+            </label>
+            <label class="field" for="sync-gist-token"><span>GitHub Token（仅保存在本机）</span>
+              <input id="sync-gist-token" type="password" autocomplete="new-password" placeholder="留空表示沿用已保存的 Token">
+            </label>
+          </div>
+        </div>
+        <div id="sync-webdav-fields" hidden>
+          <div class="grid form-grid" style="margin-top: 14px;">
+            <label class="field" for="sync-webdav-uri"><span>WebDAV 地址（http/https URL）</span>
+              <input id="sync-webdav-uri" type="text" autocomplete="off" spellcheck="false" placeholder="https://dav.example.com/omega/">
+            </label>
+            <label class="field" for="sync-webdav-user"><span>用户名</span>
+              <input id="sync-webdav-user" type="text" autocomplete="off" spellcheck="false" placeholder="user">
+            </label>
+            <label class="field" for="sync-webdav-pass"><span>密码 / Token（仅保存在本机）</span>
+              <input id="sync-webdav-pass" type="password" autocomplete="new-password" placeholder="留空表示沿用已保存的密码">
+            </label>
+          </div>
+        </div>
+        <p class="field-note" id="sync-note">内置 storage.sync 需要登录浏览器账号；WebDAV 需要服务端支持 MKCOL 与 PUT。凭据只保存在本机同步状态里，不会写入导出的配置。</p>
+        <p id="sync-status" class="msg status-row" role="status" aria-live="polite"></p>
+        <div class="actions">
+          <button id="sync-enable" class="primary" type="button" data-i18n="backup.syncEnable">启用同步并推送</button>
+          <button id="sync-pull" type="button" data-i18n="backup.syncPull">从远端恢复</button>
+          <button id="sync-force" class="danger" type="button" hidden data-i18n="backup.syncForce">强制以本机覆盖远端</button>
+          <button id="sync-disable" type="button" data-i18n="backup.syncDisable">关闭同步</button>
+          <button id="sync-reset" class="danger" type="button" data-i18n="backup.syncReset">重置同步</button>
+          <span id="sync-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
       </div>
     </section>
 
     <!-- 关于 -->
     <section class="pane" id="pane-about" hidden>
       <div class="pane-head">
-        <h2>关于</h2>
-        <p>站点代理 + 位置伪装合并版。</p>
+        <h2 data-i18n="pane.about.title">关于</h2>
+        <p data-i18n="pane.about.subtitle">站点代理 + 位置伪装合并版。</p>
       </div>
       <div class="card">
         <h3>版本</h3>
@@ -1275,6 +1563,32 @@
     </section>
   </main>
 
+  <!-- P3-GEO-08：首次打开的 Onboarding 原生 <dialog> 三步引导；任何关闭方式都算完成，持久化防重开 -->
+  <dialog id="onboarding-dialog" class="onboarding-dialog" aria-labelledby="onboarding-title" aria-describedby="onboarding-desc">
+    <form method="dialog" class="onboarding-form" id="onboarding-form">
+      <p class="onboarding-kicker">快速上手 · 第 <span id="onboarding-step-index">1</span> / 3 步</p>
+      <div class="onboarding-step" data-step="1" id="onboarding-step-1">
+        <h3 id="onboarding-title">1. 选择位置输入方式</h3>
+        <p id="onboarding-desc">在「位置与时区」页面输入城市名搜索（Nominatim），或直接填写纬度 / 经度与时区偏移；也可以从常用位置收藏快速选择。每站点位置可覆盖主位置。</p>
+      </div>
+      <div class="onboarding-step" data-step="2" id="onboarding-step-2" hidden>
+        <h3>2. 打开 Location protection</h3>
+        <p>在「位置与时区」顶部打开「启用位置与时区伪装」并保存。网页随后读到的 Geolocation、Date、Intl 时区等信号会与你选择的位置一致；保存后请刷新已打开的网页。</p>
+      </div>
+      <div class="onboarding-step" data-step="3" id="onboarding-step-3" hidden>
+        <h3>3. 可选：限制 WebRTC 与信号伪装</h3>
+        <p>在「信号伪装」中可按需开启语言、Worker 内伪装、限制 WebRTC 地址与反指纹加固。这些默认关闭或按需启用，不开启时不会改写对应信号；完成后可随时回来调整。</p>
+      </div>
+      <div class="onboarding-actions">
+        <button id="onboarding-skip" type="button" class="onboarding-skip">跳过引导</button>
+        <button id="onboarding-prev" type="button" hidden>上一步</button>
+        <button id="onboarding-next" type="button" class="primary">下一步</button>
+        <button id="onboarding-done" type="button" class="primary" hidden>完成</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/i18n.js"></script>
   <script src="geospoof-search.js"></script>
   <script src="options.js"></script>
 </body>

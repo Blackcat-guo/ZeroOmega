@@ -11,7 +11,9 @@
     notControllable: '', externalProfile: null, showExternalProfile: true,
     canAddCondition: false, conditionTargets: [], currentProfileName: '',
     tabId: null, pageInfo: null, tempDomain: '', tempRuleProfileName: '', tempBusy: false,
-    errorCount: 0, summary: {}, requestPort: null
+    errorCount: 0, summary: {}, requestPort: null,
+    // P3-X01：界面语言设置（'' = 跟随浏览器，由 chrome.i18n 处理）与解析后的生效 locale。
+    uiLanguage: '', uiLocale: 'zh_CN'
   };
 
   // zh_CN 文案（与 src/omega-locales/zh_CN/LC_MESSAGES/omega-web.po 的 popup_* 词条一致）。
@@ -49,6 +51,12 @@
 
   function t(key, fallback) {
     try {
+      // P3-X01：显式设置 uiLanguage 时覆盖浏览器语言（chrome.i18n 只能跟随浏览器 UI 语言）。
+      var lib = (typeof window !== 'undefined' && (window.ZeroOmegaI18n || window.OmegaI18n)) || null;
+      if (state.uiLanguage && lib) {
+        var translated = lib.t(key, state.uiLocale);
+        if (translated && translated !== key) return translated;
+      }
       if (typeof chrome !== 'undefined' && chrome.i18n &&
           typeof chrome.i18n.getMessage === 'function') {
         var message = chrome.i18n.getMessage(key);
@@ -56,6 +64,34 @@
       }
     } catch (e) {}
     return fallback || MESSAGES[key] || key;
+  }
+
+  function browserLanguage() {
+    try {
+      var nav = window.navigator || {};
+      return nav.language || (nav.languages && nav.languages[0]) || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // 应用界面语言到静态 data-i18n 节点；未设置 uiLanguage 时按浏览器语言解析。
+  function applyPopupLanguage() {
+    var lib = (typeof window !== 'undefined' && (window.ZeroOmegaI18n || window.OmegaI18n)) || null;
+    if (!lib) return;
+    state.uiLocale = lib.resolveLanguage(state.uiLanguage, browserLanguage());
+    lib.apply(doc, state.uiLocale);
+  }
+
+  // 读取常规设置里的 uiLanguage；后台未提供或读取失败时保持默认（跟随浏览器）。
+  async function loadUiLanguage() {
+    var setting = '';
+    try {
+      var gs = await send('getGeneralSettings');
+      if (gs && typeof gs.uiLanguage === 'string') setting = gs.uiLanguage;
+    } catch (e) { /* 旧后台或无设置时保持默认 */ }
+    state.uiLanguage = setting;
+    applyPopupLanguage();
   }
 
   function $(id) { return doc.getElementById(id); }
@@ -716,6 +752,7 @@
   // ── 初始化 ───────────────────────────────────────────────────────────────
 
   async function init() {
+    await loadUiLanguage();
     var tab;
     try {
       tab = await queryActiveTab();

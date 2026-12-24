@@ -218,7 +218,8 @@ describe('P1-GEO-10 manifest-chrome.json — iframe 注入配置', function () {
   it('content_scripts geospoof-content.js：all_frames:true + match_about_blank:true + document_start', function () {
     const cs = manifest.content_scripts;
     expect(cs).to.be.an('array').with.length(1);
-    expect(cs[0].js).to.deep.equal(['geospoof-content.js']);
+    // P3-GEO-09：时区→语言静态表须先于内容脚本在同一隔离世界加载。
+    expect(cs[0].js).to.deep.equal(['geospoof-locale-map.js', 'geospoof-content.js']);
     expect(cs[0].matches).to.deep.equal(['<all_urls>']);
     expect(cs[0].run_at).to.equal('document_start');
     expect(cs[0].all_frames).to.equal(true);
@@ -232,14 +233,17 @@ describe('P1-GEO-10 manifest-chrome.json — iframe 注入配置', function () {
       'proxy', 'tabs', 'alarms', 'storage', 'unlimitedStorage', 'webRequest',
       'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest', 'debugger',
     ]);
-    expect(manifest.optional_permissions).to.deep.equal(['webNavigation']);
+    expect(manifest.optional_permissions).to.deep.equal(['webNavigation', 'idle']);
     // P1 既有权限必须全部保留。
     for (const p of ['proxy', 'tabs', 'alarms', 'storage', 'unlimitedStorage', 'webRequest', 'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest']) {
       expect(manifest.permissions).to.include(p);
     }
-    // webNavigation 不得升格为必需权限；idle 尚未进入声明（P2 其余包按需追加）。
+    // webNavigation 不得升格为必需权限；P3-GEO-02 起 idle 进入 optional_permissions（已批准 P3 权限），
+    // 仍不得作为必需权限，未授权时降级为无活动触发。
     expect(manifest.permissions).to.not.include('webNavigation');
     expect(manifest.permissions).to.not.include('idle');
+    expect(manifest.optional_permissions).to.include('idle');
+    expect(manifest.optional_permissions).to.not.include('debugger');
     // 仍拒绝不相关/高危权限。
     for (const p of ['webRequestBlocking', 'cookies', 'history', 'bookmarks', 'downloads', 'management', 'nativeMessaging', 'clipboardRead', 'clipboardWrite']) {
       expect(manifest.permissions).to.not.include(p);

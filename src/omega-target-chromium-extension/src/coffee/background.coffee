@@ -446,13 +446,17 @@ zeroBackground = (zeroStorage, opts) ->
 
   encodeError = (obj) ->
     if obj instanceof Error
-      {
+      encoded =
         _error: 'error'
         name: obj.name
         message: obj.message
         stack: obj.stack
         original: obj
-      }
+      if obj.code?
+        encoded.code = obj.code
+      if obj.ownerId?
+        encoded.ownerId = obj.ownerId
+      encoded
     else
       obj
 
@@ -519,8 +523,10 @@ zeroBackground = (zeroStorage, opts) ->
   # 避免每个页面都发一条消息、也避免漏掉非选项页的改动。
   options.ready.then ->
     applyAcceptLanguage = (cfg) ->
+      # P3-GEO-09：只有 custom 模式才改写请求头；match 模式的语言是逐站点推断的，请求头层按浏览器默认。
+      mode = if cfg and cfg.localeMode in ['off', 'match', 'custom'] then cfg.localeMode else (if cfg and cfg.localeEnabled then 'custom' else 'off')
       setAcceptLanguage(
-        enabled: !!(cfg and cfg.localeEnabled and cfg.locale)
+        enabled: !!(mode is 'custom' and cfg.localeEnabled and cfg.locale)
         locale: if cfg then cfg.locale else ''
       )
     applyAcceptLanguage(options.getAll()['signalSpoof'])
@@ -531,6 +537,71 @@ zeroBackground = (zeroStorage, opts) ->
   # P1-X01：GeoSpoof 配置从选项页 / 导入 / 其它标签页改动时同步到协调器，
   # 由它统一决定 badge 背景色与 title 状态行（总关时不接管颜色）。
   options.ready.then ->
+    # P3-GEO-01：session 档位需要跨页面/跨 SW 重启稳定的会话种子：
+    # storage.session 在浏览器会话内持久，镜像到 local 供 content script 同步读取。
+    precisionSyncSession = ->
+      P = globalThis.GeoSpoofPrecision
+      return unless P?.SESSION_CACHE_KEY? and chrome.storage?.local?.set?
+      apply = (sid) ->
+        try
+          chrome.storage.local.set
+            geoSpoofPrecision:
+              sessionId: String(sid)
+              updatedAt: Date.now()
+        catch e
+          Log.error('precision session mirror ==>', e)
+      sessionStorage = chrome.storage?.session
+      unless sessionStorage?.get? and sessionStorage?.set?
+        apply(Math.floor(Math.random() * 4294967294) + 1)
+        return
+      try
+        sessionStorage.get P.SESSION_CACHE_KEY, (items) ->
+          return if chrome.runtime?.lastError
+          sid = if items then items[P.SESSION_CACHE_KEY] else null
+          if sid? and isFinite(Number(sid)) and Number(sid) > 0
+            apply(Number(sid))
+            return
+          fresh = Math.floor(Math.random() * 4294967294) + 1
+          payload = {}
+          payload[P.SESSION_CACHE_KEY] = fresh
+          try
+            sessionStorage.set payload, -> apply(fresh)
+          catch e
+            Log.error('precision session set ==>', e)
+        return
+      catch e
+        Log.error('precision session get ==>', e)
+
+    # P3-GEO-01：hour/day 档位只用一次性 chrome.alarms（SW 无常驻定时器，禁止 setInterval）。
+    applyPrecisionCadence = ->
+      P = globalThis.GeoSpoofPrecision
+      cfg = null
+      try
+        cfg = if options.getGeoSpoofConfig? then options.getGeoSpoofConfig() else null
+      catch e
+        cfg = null
+      if cfg?.enabled is true
+        precisionSyncSession()
+      return unless chrome.alarms?
+      try
+        chrome.alarms.clear 'precision-rollover'
+      catch e
+        Log.error('precision alarm clear ==>', e)
+      return unless P? and cfg? and cfg.enabled is true
+      loc = cfg.locationPrecision
+      return unless loc? and loc.mode is 'approximate'
+      cadence = P.normalizeCadence(cfg.precisionCadence)
+      return unless cadence is 'hour' or cadence is 'day'
+      now = Date.now()
+      seed = (Number(cfg.precisionSeed) or 0) >>> 0
+      nextAt = P.nextRolloverAt(seed, cadence, now)
+      return unless isFinite(nextAt)
+      whenMs = Math.max(nextAt, now + 1000)
+      try
+        chrome.alarms.create 'precision-rollover', {when: whenMs}
+      catch e
+        Log.error('precision alarm create ==>', e)
+
     applyGeoConfig = ->
       cfg = null
       try
@@ -542,11 +613,22 @@ zeroBackground = (zeroStorage, opts) ->
         geoDebugger?.applyConfig(cfg)
       catch e
         Log.error('geo_debugger apply ==>', e)
+      try
+        applyPrecisionCadence()
+      catch e
+        Log.error('precision cadence apply ==>', e)
     applyGeoConfig()
     options.watch (changes) ->
       return unless changes
       return unless Object::hasOwnProperty.call(changes, 'geoSpoof')
       applyGeoConfig()
+    if chrome.alarms?.onAlarm?.addListener?
+      chrome.alarms.onAlarm.addListener (alarm) ->
+        return unless alarm and alarm.name is 'precision-rollover'
+        try
+          applyPrecisionCadence()
+        catch e
+          Log.error('precision alarm handler ==>', e)
 
   # P2-GEO-02：site groups 下载 / 缓存 / 每周刷新 / 后台求值。
   # 不在启动时下载；只有 geosite: 规则真正被求值（首次使用）或手动更新时才联网。
@@ -578,6 +660,21 @@ zeroBackground = (zeroStorage, opts) ->
   catch e
     siteGroups = null
     Log.error('siteGroups init ==>', e)
+
+  # P3-GEO-02：VPN 同步（公网 IP 检测 → 地理定位 → 写入位置/时区）。
+  # watcher 在顶层同步安装（幂等，只读 proxy）；启动自动同步在 options.ready 后触发，
+  # 默认 vpnSyncEnabled=false，不启用时不发起任何网络请求。
+  vpnSync = null
+  try
+    if globalThis.zeroVpnSync?.create?
+      vpnSync = globalThis.zeroVpnSync.create(chrome, options, Log)
+      options._vpnSync = vpnSync
+      vpnSync.installWatchers()
+      options.ready.then ->
+        vpnSync?.startupSync?()
+  catch e
+    vpnSync = null
+    Log.error('vpnSync init ==>', e)
 
   chrome.runtime.onMessage.addListener (request, sender, respond) ->
     return unless request and request.method
@@ -615,6 +712,21 @@ zeroBackground = (zeroStorage, opts) ->
       ).catch((error) ->
         respond(error: encodeError(error))
       )
+      return true
+    # P3-GEO-02：手动 SYNC_VPN / 停用 DISABLE_VPN_SYNC / 状态查询（启动与自动 resync 在 vpnSync 内部）。
+    if vpnSync? and (request.method == 'SYNC_VPN' or request.method == 'DISABLE_VPN_SYNC' or request.method == 'vpnSyncStatus')
+      options.ready.then ->
+        if request.method == 'SYNC_VPN'
+          vpnSync.manualSync(request.args?[0] ? {})
+        else if request.method == 'DISABLE_VPN_SYNC'
+          vpnSync.disableVpnSync()
+        else
+          vpnSync.getStatus()
+      .then((result) ->
+        respond(result)
+      ).catch (error) ->
+        Log.error(request.method + ' ==>', error)
+        respond(error: encodeError(error))
       return true
     options.ready.then ->
       if request.method == 'resetAllOptions'

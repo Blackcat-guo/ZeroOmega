@@ -56,6 +56,9 @@ PROFILE_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
 # 可以导入/导出的 profile 类型（内置的 direct/system 不在此列）。
 IMPORTABLE_PROFILE_TYPES = ['FixedProfile', 'PacProfile', 'SwitchProfile',
   'VirtualProfile', 'RuleListProfile']
+
+# RuleListProfile 支持的三种文本格式（插入顺序与格式选择器一致）。
+RULE_LIST_FORMATS = ['Switchy', 'AutoProxy', 'Omega']
 # 导出时剔除的运行时字段；RuleListProfile 的 pacScript 由 ruleList 生成，也一并剔除。
 EXPORT_INTERNAL_KEYS = ['revision', 'lastUpdate', 'sha256', 'isTempPacProfile', 'builtin']
 
@@ -66,6 +69,10 @@ MAX_FAVORITES = 50
 GEO_MAX_PATTERN_LENGTH = 2048
 GEO_MAX_HOST_LENGTH = 253
 GEO_MAX_LABEL_LENGTH = 63
+# P3-GEO-06：每站点位置编辑器（GEO §6.4.5）的 8 个结构化错误码。
+SITE_LOCATION_ERROR_CODES = ['INVALID_PATTERN', 'PATTERN_IN_USE', 'AT_CAPACITY',
+  'TOO_MANY_PATTERNS', 'INVALID_LOCATION', 'TIMEZONE_UNAVAILABLE',
+  'STORAGE_ERROR', 'SUPERSEDED']
 # P2-GEO-03：外链列表（list:https://…）允许的扩展名。
 GEO_LIST_LINK_EXTENSIONS = ['.txt', '.list', '.conf', '.yaml', '.yml']
 # 通用设置导出/导入的 '-' 前缀选项键（与 default_options.coffee 对齐）。
@@ -97,6 +104,9 @@ GENERAL_OPTION_DEFAULTS =
 makeCodedError = (code, message) ->
   err = new Error(message)
   err.code = code
+  # P3-GEO-06：background 的 encodeError 只透传 name/message，把结构化错误码同步为
+  # name，UI 才能在真实消息通道上按 err.name 识别 8 个错误码。
+  err.name = code
   err
 
 geoPatternFail = (message, code = 'INVALID_PATTERN') ->
@@ -369,6 +379,124 @@ normalizeFavoritesStrict = (list) ->
     seen[fav.id] = true
     out.push fav
   {favorites: out}
+
+###*
+# P3-GEO-06：校验并解析 IANA 时区名（GEO §6.4.4）。
+# 拒绝固定偏移 fallback（`Etc/GMT±N` 与纯数字偏移），避免把估算时区持久化。
+# @param {String} value 候选 IANA 时区名。
+# @returns {{ok: true, timezone: String}|{ok: false, code: String, message: String}}
+###
+resolveIanaTimezone = (value) ->
+  return geoPatternFail('缺少可用的 IANA 时区', 'TIMEZONE_UNAVAILABLE') unless typeof value == 'string' and value.trim()
+  text = value.trim()
+  if /^etc\/gmt/i.test(text) or /^[+-]?\d+(?:[:.]\d+)?$/.test(text)
+    return geoPatternFail('不接受固定偏移时区：' + text, 'TIMEZONE_UNAVAILABLE')
+  try
+    resolved = new Intl.DateTimeFormat('en-US', {timeZone: text}).resolvedOptions().timeZone
+  catch e
+    return geoPatternFail('无法解析 IANA 时区：' + text, 'TIMEZONE_UNAVAILABLE')
+  return geoPatternFail('无法解析 IANA 时区：' + text, 'TIMEZONE_UNAVAILABLE') unless resolved
+  # 新版 V8 的 Intl 也接受 `+09:00` 这类偏移串：固定偏移一律视为 fallback 拒绝。
+  if /^etc\/gmt/i.test(resolved) or /^[+-]/.test(resolved)
+    return geoPatternFail('不接受固定偏移时区：' + text, 'TIMEZONE_UNAVAILABLE')
+  {ok: true, timezone: resolved}
+
+###*
+# P3-GEO-06：把 Sites 多 chip 输入（数组或逗号分隔字符串）规范化为站点列表。
+# 每个 chip 可为普通匹配模式、`geosite:` 站点组或 `list:` 外链；去重后最多 10 个。
+# @param {Array|String} input chip 数组或逗号分隔文本。
+# @returns {{ok: true, patterns: Array<String>}|{ok: false, code: String, message: String}}
+###
+normalizeSiteChips = (input) ->
+  if Array.isArray(input)
+    list = input
+  else if typeof input == 'string'
+    list = input.split(',')
+  else if input?
+    return geoPatternFail('站点列表应为数组或逗号分隔的字符串')
+  else
+    list = []
+  out = []
+  seen = {}
+  for raw in list
+    text = if typeof raw == 'string' then raw.trim() else ''
+    continue unless text
+    if /^geosite:/i.test(text)
+      text = 'geosite:' + text.slice(8)
+      checked = normalizeGeositeToken(text)
+      return geoPatternFail(checked.message, checked.code) unless checked.ok
+      token = checked.token
+    else if looksLikeGeoListLink(text)
+      listed = normalizeGeoListLink(text)
+      return geoPatternFail(listed.message, listed.code) unless listed.ok
+      token = listed.link
+    else
+      res = normalizeGeoPattern(text, false, false)
+      return geoPatternFail(res.message, res.code) unless res.ok
+      token = res.pattern
+    key = token.toLowerCase()
+    continue if seen[key]
+    seen[key] = true
+    out.push token
+  return geoPatternFail('每站点位置的站点不能为空') unless out.length
+  if out.length > MAX_PATTERNS_PER_SITE_LOCATION
+    return geoPatternFail("每个站点位置最多 #{MAX_PATTERNS_PER_SITE_LOCATION} 个站点", 'TOO_MANY_PATTERNS')
+  {ok: true, patterns: out}
+
+###*
+# P3-GEO-06：生成下一个每站点位置 id（`loc-<n>`，跳过已占用编号）。
+###
+nextSiteLocationId = (list) ->
+  seen = {}
+  for loc in list
+    seen[String(loc.id)] = true if loc?.id?
+  n = list.length
+  n++ while seen['loc-' + n]
+  'loc-' + n
+
+###*
+# P3-GEO-06：重校验一条已存储的每站点位置（GEO §6.4.4）。
+# 不修改存储，仅返回规范化条目或结构化 issue（code 属 8 个错误码）。
+# @returns {{ok: true, siteLocation: {}}|{ok: false, issue: {}}}
+###
+validateStoredSiteLocation = (raw, index, seenIds, usedPatterns) ->
+  makeIssue = (code, message) ->
+    issueId = if raw?.id? then String(raw.id) else null
+    {ok: false, issue: {index: index, id: issueId, code: code, message: message}}
+  return makeIssue('INVALID_LOCATION', '每站点位置格式不正确') unless raw and typeof raw == 'object' and not Array.isArray(raw)
+  id = if raw.id? then String(raw.id) else 'loc-' + index
+  return makeIssue('INVALID_LOCATION', '每站点位置 id 重复：' + id) if seenIds[id]
+  chips = if raw.sites? then raw.sites else raw.patterns
+  checked = normalizeSiteChips(chips)
+  return makeIssue(checked.code, checked.message) unless checked.ok
+  lat = Number(raw.lat)
+  lng = Number(raw.lng)
+  return makeIssue('INVALID_LOCATION', '每站点位置纬度需在 -90 ~ 90 之间') unless raw.lat? and isFinite(lat) and lat >= -90 and lat <= 90
+  return makeIssue('INVALID_LOCATION', '每站点位置经度需在 -180 ~ 180 之间') unless raw.lng? and isFinite(lng) and lng >= -180 and lng <= 180
+  accuracy = if raw.accuracy? then Number(raw.accuracy) else 10
+  tzOffset = if raw.tzOffset? then Number(raw.tzOffset) else 0
+  return makeIssue('INVALID_LOCATION', '每站点位置精度需为非负数') unless isFinite(accuracy) and accuracy >= 0
+  return makeIssue('INVALID_LOCATION', '每站点位置时区偏移需在 -12 ~ 14 之间') unless isFinite(tzOffset) and tzOffset >= -12 and tzOffset <= 14
+  timezone = null
+  if typeof raw.timezone == 'string' and raw.timezone.trim()
+    resolved = resolveIanaTimezone(raw.timezone)
+    return makeIssue(resolved.code, resolved.message) unless resolved.ok
+    timezone = resolved.timezone
+  for p in checked.patterns
+    key = p.toLowerCase()
+    return makeIssue('PATTERN_IN_USE', "站点 #{p} 已被其他每站点位置使用") if usedPatterns[key]
+    usedPatterns[key] = true
+  seenIds[id] = true
+  siteLocation =
+    id: id
+    patterns: checked.patterns
+    lat: lat
+    lng: lng
+    accuracy: accuracy
+    tzOffset: tzOffset
+    label: if typeof raw.label == 'string' then raw.label else ''
+  siteLocation.timezone = timezone if timezone
+  {ok: true, siteLocation: siteLocation}
 
 generateProfileTempPac = (profile) ->
   tempProfile = OmegaPac.Profiles.create(PROFILETEMPPACKEY, profile.profileType)
@@ -1511,6 +1639,7 @@ class Options
           accuracy: num(loc.accuracy, 10)
           tzOffset: num(loc.tzOffset, 0)
           label: if typeof loc.label == 'string' then loc.label else ''
+        site.timezone = loc.timezone if typeof loc.timezone == 'string' and loc.timezone
         sites.push site if site.patterns.length
     scopeMode = if cfg.scopeMode in ['allowlist', 'denylist'] then cfg.scopeMode else 'all'
     scopeList = if Array.isArray(cfg.scopeList) then (String(x).trim() for x in cfg.scopeList when String(x).trim()) else []
@@ -1518,7 +1647,7 @@ class Options
       enabled: cfg.enabled is true
       lat: num(cfg.lat, 0)
       lng: num(cfg.lng, 0)
-      accuracy: num(cfg.accuracy, 10)
+      accuracy: num(cfg.accuracy, 45)
       tzOffset: num(cfg.tzOffset, 0)
       scopeMode: scopeMode
       scopeList: scopeList
@@ -1540,6 +1669,43 @@ class Options
             res = normalizeGeoListLink(raw)
             links.push res.link if res.ok
         result.listLinks = links
+      # P3-GEO-02：VPN 同步开关 / 最近一次同步的位置名称；仅已写入时返回。
+      if cfg.vpnSyncEnabled?
+        result.vpnSyncEnabled = cfg.vpnSyncEnabled is true
+      if typeof cfg.vpnSyncLocationName == 'string'
+        result.vpnSyncLocationName = cfg.vpnSyncLocationName
+      # P3-GEO-01：精度与位置随机化设置；仅已写入时返回，保持旧结构兼容。
+      if cfg.accuracySetting?
+        rawAs = cfg.accuracySetting
+        if rawAs and typeof rawAs == 'object' and rawAs.mode is 'fixed'
+          fm = Number(if rawAs.meters? then rawAs.meters else rawAs.value)
+          result.accuracySetting = if isFinite(fm)
+            {mode: 'fixed', meters: Math.min(10000, Math.max(1, Math.round(fm)))}
+          else
+            {mode: 'auto'}
+        else if rawAs and typeof rawAs == 'object' and rawAs.mode is 'range'
+          rmin = Number(rawAs.min)
+          rmax = Number(rawAs.max)
+          if isFinite(rmin) and isFinite(rmax)
+            result.accuracySetting = {mode: 'range', min: Math.min(10000, Math.max(1, Math.round(Math.min(rmin, rmax)))), max: Math.min(10000, Math.max(1, Math.round(Math.max(rmin, rmax))))}
+          else
+            result.accuracySetting = {mode: 'auto'}
+        else
+          result.accuracySetting = {mode: 'auto'}
+      if cfg.accuracySeed?
+        result.accuracySeed = num(cfg.accuracySeed, 0) >>> 0
+      if cfg.precisionSeed?
+        result.precisionSeed = num(cfg.precisionSeed, 0) >>> 0
+      if cfg.locationPrecision?
+        rawLp = cfg.locationPrecision
+        if rawLp and typeof rawLp == 'object' and rawLp.mode is 'approximate'
+          lr = Number(if rawLp.radiusMeters? then rawLp.radiusMeters else rawLp.radius)
+          lr = 1000 unless isFinite(lr)
+          result.locationPrecision = {mode: 'approximate', radiusMeters: Math.min(50000, Math.max(50, Math.round(lr)))}
+        else
+          result.locationPrecision = {mode: 'exact'}
+      if cfg.precisionCadence?
+        result.precisionCadence = if cfg.precisionCadence in ['never', 'session', 'hour', 'day'] then cfg.precisionCadence else 'never'
     result
 
   ###*
@@ -1549,6 +1715,9 @@ class Options
     @log.method('Options#setGeoSpoofConfig', this, arguments)
     cfg = {} unless cfg and typeof cfg == 'object'
     prev = @getGeoSpoofConfig()
+    # P3-GEO-02：启动/自动同步带 onlyWhileVpnSync；写入期间用户已关闭同步则放弃本次写入。
+    if cfg.onlyWhileVpnSync is true and prev.vpnSyncEnabled isnt true
+      return Promise.resolve(prev)
     prevRevision = prev.revision ? 0
     incomingRevision = if cfg.revision? and isFinite(Number(cfg.revision)) then Number(cfg.revision) else 0
     if cfg.revision? and isFinite(Number(cfg.revision)) and incomingRevision < prevRevision
@@ -1561,8 +1730,48 @@ class Options
     tzOffset = num(cfg.tzOffset, prev.tzOffset)
     return Promise.reject(makeCodedError('INVALID_LOCATION', '纬度需在 -90 ~ 90 之间')) unless isFinite(lat) and lat >= -90 and lat <= 90
     return Promise.reject(makeCodedError('INVALID_LOCATION', '经度需在 -180 ~ 180 之间')) unless isFinite(lng) and lng >= -180 and lng <= 180
-    return Promise.reject(makeCodedError('INVALID_LOCATION', '精度需为非负数')) unless isFinite(accuracy) and accuracy >= 0
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '精度需为有效数值')) unless isFinite(accuracy)
+    # P3-GEO-01：精度合法域 [1, 10000] 整数（四舍五入并夹取）。
+    accuracy = Math.min(10000, Math.max(1, Math.round(accuracy)))
     return Promise.reject(makeCodedError('INVALID_LOCATION', '时区偏移需在 -12 ~ 14 之间')) unless isFinite(tzOffset) and tzOffset >= -12 and tzOffset <= 14
+    # P3-GEO-01：accuracySetting / locationPrecision / precisionCadence / 种子校验与夹取。
+    accuracySetting = prev.accuracySetting ? {mode: 'auto'}
+    if cfg.accuracySetting?
+      rawAs = cfg.accuracySetting
+      accuracySetting = {mode: 'auto'}
+      if rawAs and typeof rawAs == 'object'
+        if rawAs.mode is 'fixed'
+          fm = Number(if rawAs.meters? then rawAs.meters else rawAs.value)
+          if isFinite(fm)
+            accuracySetting = {mode: 'fixed', meters: Math.min(10000, Math.max(1, Math.round(fm)))}
+        else if rawAs.mode is 'range'
+          rmin = Number(rawAs.min)
+          rmax = Number(rawAs.max)
+          if isFinite(rmin) and isFinite(rmax)
+            accuracySetting = {mode: 'range', min: Math.min(10000, Math.max(1, Math.round(Math.min(rmin, rmax)))), max: Math.min(10000, Math.max(1, Math.round(Math.max(rmin, rmax))))}
+    toU32 = (v) -> Math.floor(Math.abs(Number(v) or 0)) % 4294967296
+    accuracySeed = prev.accuracySeed
+    if cfg.accuracySeed?
+      accuracySeed = toU32(cfg.accuracySeed) if isFinite(Number(cfg.accuracySeed))
+    if not accuracySeed?
+      accuracySeed = Math.floor(Math.random() * 4294967294) + 1
+    precisionSeed = prev.precisionSeed
+    if cfg.precisionSeed?
+      precisionSeed = toU32(cfg.precisionSeed) if isFinite(Number(cfg.precisionSeed))
+    if not precisionSeed?
+      precisionSeed = Math.floor(Math.random() * 4294967294) + 1
+    locationPrecision = prev.locationPrecision ? {mode: 'exact'}
+    if cfg.locationPrecision?
+      rawLp = cfg.locationPrecision
+      locationPrecision = {mode: 'exact'}
+      if rawLp and typeof rawLp == 'object' and rawLp.mode is 'approximate'
+        lr = Number(if rawLp.radiusMeters? then rawLp.radiusMeters else rawLp.radius)
+        lr = 1000 unless isFinite(lr)
+        locationPrecision = {mode: 'approximate', radiusMeters: Math.min(50000, Math.max(50, Math.round(lr)))}
+    precisionCadence = prev.precisionCadence ? 'never'
+    if cfg.precisionCadence?
+      pc = String(cfg.precisionCadence)
+      precisionCadence = if pc in ['never', 'session', 'hour', 'day'] then pc else 'never'
     scopeMode = if cfg.scopeMode? then String(cfg.scopeMode) else prev.scopeMode
     return Promise.reject(makeCodedError('INVALID_PATTERN', '作用范围只能是 all / allowlist / denylist')) unless scopeMode in ['all', 'allowlist', 'denylist']
     scopeList = prev.scopeList
@@ -1606,6 +1815,7 @@ class Options
       return Promise.reject(makeCodedError('AT_CAPACITY', "每站点位置最多 #{MAX_SITE_LOCATIONS} 个"))
     siteLocations = []
     usedPatterns = {}
+    patternOwners = {}
     for loc, i in rawSites
       unless loc and typeof loc == 'object' and Array.isArray(loc.patterns)
         return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置格式不正确'))
@@ -1624,15 +1834,30 @@ class Options
       return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置时区偏移需在 -12 ~ 14 之间')) unless isFinite(stz) and stz >= -12 and stz <= 14
       patterns = []
       for p in loc.patterns
-        res = normalizeGeoPattern(p, false, false)
-        return Promise.reject(makeCodedError(res.code, res.message)) unless res.ok
-        key = res.pattern.toLowerCase()
+        text = if typeof p == 'string' then p.trim() else ''
+        if /^geosite:/i.test(text)
+          text = 'geosite:' + text.slice(8)
+          checkedToken = normalizeGeositeToken(text)
+          return Promise.reject(makeCodedError(checkedToken.code, checkedToken.message)) unless checkedToken.ok
+          canonical = checkedToken.token
+        else if looksLikeGeoListLink(text)
+          listed = normalizeGeoListLink(text)
+          return Promise.reject(makeCodedError(listed.code, listed.message)) unless listed.ok
+          canonical = listed.link
+        else
+          res = normalizeGeoPattern(p, false, false)
+          return Promise.reject(makeCodedError(res.code, res.message)) unless res.ok
+          canonical = res.pattern
+        key = canonical.toLowerCase()
         if usedPatterns[key]
-          return Promise.reject(makeCodedError('PATTERN_IN_USE',
-            "站点 #{res.pattern} 已被其他每站点位置使用"))
+          ownerErr = makeCodedError('PATTERN_IN_USE',
+            "站点 #{canonical} 已被其他每站点位置使用（ownerId: #{patternOwners[key]}）")
+          ownerErr.ownerId = patternOwners[key]
+          return Promise.reject(ownerErr)
         usedPatterns[key] = true
-        patterns.push res.pattern
-      siteLocations.push
+        patternOwners[key] = String(loc.id ? ('loc-' + i))
+        patterns.push canonical
+      entry =
         id: String(loc.id ? ('loc-' + i))
         patterns: patterns
         lat: slat
@@ -1640,11 +1865,21 @@ class Options
         accuracy: sacc
         tzOffset: stz
         label: if typeof loc.label == 'string' then loc.label else ''
+      if typeof loc.timezone == 'string' and loc.timezone.trim()
+        resolvedTz = resolveIanaTimezone(loc.timezone)
+        return Promise.reject(makeCodedError(resolvedTz.code, resolvedTz.message)) unless resolvedTz.ok
+        entry.timezone = resolvedTz.timezone
+      siteLocations.push entry
     value =
       enabled: cfg.enabled is true
       lat: lat
       lng: lng
       accuracy: accuracy
+      accuracySetting: accuracySetting
+      accuracySeed: accuracySeed
+      locationPrecision: locationPrecision
+      precisionCadence: precisionCadence
+      precisionSeed: precisionSeed
       tzOffset: tzOffset
       scopeMode: scopeMode
       scopeList: scopeList
@@ -1658,7 +1893,173 @@ class Options
       value.debuggerBannerHelpDismissed = if cfg.debuggerBannerHelpDismissed? then cfg.debuggerBannerHelpDismissed is true else prev.debuggerBannerHelpDismissed is true
     if cfg.listLinks? or prev.listLinks?
       value.listLinks = listLinks
-    @_setOptions({'geoSpoof': value}).then => @getGeoSpoofConfig()
+    # P3-GEO-02：VPN 同步开关 / 位置名称 / fromVpnSync。
+    # - 手动改坐标（非 fromVpnSync）会关闭 VPN 同步并清空位置名称，同时通知后台清理 IP 地理缓存。
+    # - fromVpnSync:true 的写入（启动/自动/手动 SYNC_VPN）保持同步开关。
+    # - onlyWhileVpnSync 已在前方处理；旧数据不凭空新增字段。
+    fromVpnSync = cfg.fromVpnSync is true
+    manualLocationChange = not fromVpnSync and (cfg.lat? or cfg.lng?) and (lat isnt prev.lat or lng isnt prev.lng or tzOffset isnt prev.tzOffset)
+    if cfg.vpnSyncEnabled? or prev.vpnSyncEnabled?
+      value.vpnSyncEnabled = if cfg.vpnSyncEnabled? then cfg.vpnSyncEnabled is true else prev.vpnSyncEnabled is true
+    if manualLocationChange
+      value.vpnSyncEnabled = false if value.vpnSyncEnabled? or prev.vpnSyncEnabled?
+      value.vpnSyncLocationName = '' if value.vpnSyncEnabled? or prev.vpnSyncLocationName?
+    else if typeof cfg.vpnSyncLocationName == 'string'
+      value.vpnSyncLocationName = cfg.vpnSyncLocationName
+    else if prev.vpnSyncLocationName? and (cfg.vpnSyncEnabled? or prev.vpnSyncEnabled?)
+      value.vpnSyncLocationName = prev.vpnSyncLocationName
+    @_setOptions({'geoSpoof': value}).then((result) =>
+      if manualLocationChange
+        try
+          @_vpnSync?.handleManualLocationChange?()
+        catch e
+          @log.error?('vpnSync manual location hook ==>', e)
+      result
+    ).then => @getGeoSpoofConfig()
+
+  ###*
+  # P3-GEO-06：返回每站点位置列表（只读规范化结果）。
+  # @returns {Array<{}>}
+  ###
+  getSiteLocations: ->
+    @getGeoSpoofConfig().siteLocations
+
+  ###*
+  # P3-GEO-06：保存一条每站点位置（新增或按 id 更新，GEO §6.4.2–6.4.5）。
+  # Sites 接受数组或逗号分隔文本（site groups / list token 可作一个 chip），
+  # 去重后 ≤10；Location（lat/lng）必填；可选 IANA timezone 会先解析校验。
+  # @param {{id?, sites?, patterns?, site?, lat?, lng?, location?,
+  #          accuracy?, tzOffset?, label?, timezone?, revision?}} input
+  # @returns {Promise<Array<{}>>} 更新后的每站点位置列表。
+  ###
+  saveSiteLocation: (input) ->
+    @log.method('Options#saveSiteLocation', this, arguments)
+    unless input and typeof input == 'object' and not Array.isArray(input)
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置应为对象'))
+    cfg = @getGeoSpoofConfig()
+    currentRevision = cfg.revision ? 0
+    if input.revision? and isFinite(Number(input.revision)) and Number(input.revision) < currentRevision
+      return Promise.reject(makeCodedError('SUPERSEDED',
+        '每站点位置已被其他页面更新，请刷新后重试'))
+    location = if input.location? and typeof input.location == 'object' and not Array.isArray(input.location)
+      input.location
+    else
+      input
+    chips = if input.sites? then input.sites else if input.patterns? then input.patterns else if input.site? then input.site else null
+    checked = normalizeSiteChips(chips)
+    return Promise.reject(makeCodedError(checked.code, checked.message)) unless checked.ok
+    latRaw = if location.lat? then location.lat else location.latitude
+    lngRaw = if location.lng? then location.lng else location.longitude
+    hasCoord = (v) -> v? and String(v).trim() isnt '' and isFinite(Number(v))
+    unless hasCoord(latRaw) and hasCoord(lngRaw)
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '请为每站点位置选择一个地点'))
+    lat = Number(latRaw)
+    lng = Number(lngRaw)
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置纬度需在 -90 ~ 90 之间')) unless isFinite(lat) and lat >= -90 and lat <= 90
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置经度需在 -180 ~ 180 之间')) unless isFinite(lng) and lng >= -180 and lng <= 180
+    accuracy = if location.accuracy? then Number(location.accuracy) else 10
+    tzOffset = if location.tzOffset? then Number(location.tzOffset) else 0
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置精度需为非负数')) unless isFinite(accuracy) and accuracy >= 0
+    return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置时区偏移需在 -12 ~ 14 之间')) unless isFinite(tzOffset) and tzOffset >= -12 and tzOffset <= 14
+    timezone = null
+    if typeof location.timezone == 'string' and location.timezone.trim()
+      resolved = resolveIanaTimezone(location.timezone)
+      return Promise.reject(makeCodedError(resolved.code, resolved.message)) unless resolved.ok
+      timezone = resolved.timezone
+    list = cfg.siteLocations.slice()
+    index = -1
+    if input.id?
+      fid = String(input.id)
+      for loc, i in list
+        if loc.id == fid
+          index = i
+          break
+      if index < 0
+        return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置不存在：' + fid))
+    for loc, i in list
+      continue if i == index
+      for existing in loc.patterns
+        for candidate in checked.patterns
+          if existing.toLowerCase() == candidate.toLowerCase()
+            err = makeCodedError('PATTERN_IN_USE',
+              "站点 #{candidate} 已被其他每站点位置使用（ownerId: #{loc.id}）")
+            err.ownerId = loc.id
+            return Promise.reject(err)
+    if index < 0 and list.length >= MAX_SITE_LOCATIONS
+      return Promise.reject(makeCodedError('AT_CAPACITY', "每站点位置最多 #{MAX_SITE_LOCATIONS} 个"))
+    entry =
+      id: if index >= 0 then list[index].id else nextSiteLocationId(list)
+      patterns: checked.patterns
+      lat: lat
+      lng: lng
+      accuracy: accuracy
+      tzOffset: tzOffset
+      label: if typeof location.label == 'string' then location.label else ''
+    entry.timezone = timezone if timezone
+    if index >= 0 then list[index] = entry else list.push entry
+    @_writeSiteLocations(list)
+
+  ###*
+  # P3-GEO-06：删除一条每站点位置；revision 过期时以 SUPERSEDED 拒绝。
+  # @param {String} id 每站点位置 id。
+  # @param {Number} [revision] 调用方读到的 revision。
+  # @returns {Promise<Array<{}>>} 更新后的每站点位置列表。
+  ###
+  removeSiteLocation: (id, revision) ->
+    @log.method('Options#removeSiteLocation', this, arguments)
+    cfg = @getGeoSpoofConfig()
+    currentRevision = cfg.revision ? 0
+    if revision? and isFinite(Number(revision)) and Number(revision) < currentRevision
+      return Promise.reject(makeCodedError('SUPERSEDED',
+        '每站点位置已被其他页面更新，请刷新后重试'))
+    fid = if id? then String(id) else ''
+    list = cfg.siteLocations.slice()
+    index = -1
+    for loc, i in list
+      if loc.id == fid
+        index = i
+        break
+    unless index >= 0
+      return Promise.reject(makeCodedError('INVALID_LOCATION', '每站点位置不存在：' + fid))
+    list.splice(index, 1)
+    @_writeSiteLocations(list)
+
+  ###*
+  # P3-GEO-06：后台重校验全部每站点位置（GEO §6.4.4），不写回存储。
+  # 返回规范化条目与结构化 issue（INVALID_PATTERN / PATTERN_IN_USE /
+  # INVALID_LOCATION / TIMEZONE_UNAVAILABLE）。
+  # @returns {Promise<{ok: Boolean, siteLocations: Array, issues: Array, revision: Number}>}
+  ###
+  revalidateSiteLocations: ->
+    @log.method('Options#revalidateSiteLocations', this, arguments)
+    raw = @_options['geoSpoof']
+    rawList = if raw? and typeof raw == 'object' and Array.isArray(raw.siteLocations) then raw.siteLocations else []
+    revision = if raw?.revision? and isFinite(Number(raw.revision)) then Number(raw.revision) else 0
+    seenIds = {}
+    usedPatterns = {}
+    siteLocations = []
+    issues = []
+    for entry, i in rawList
+      checked = validateStoredSiteLocation(entry, i, seenIds, usedPatterns)
+      if checked.ok then siteLocations.push checked.siteLocation else issues.push checked.issue
+    Promise.resolve({ok: issues.length == 0, siteLocations: siteLocations, issues: issues, revision: revision})
+
+  # 把每站点位置列表写回 geoSpoof（保留其余字段），推进 revision 并映射 STORAGE_ERROR。
+  _writeSiteLocations: (list) ->
+    raw = @_options['geoSpoof']
+    base = if raw? and typeof raw == 'object' and not Array.isArray(raw) then raw else {}
+    value = Object.assign({}, base)
+    value.siteLocations = list
+    prevRevision = Number(base.revision)
+    prevRevision = 0 unless isFinite(prevRevision)
+    value.revision = Math.max(Date.now(), prevRevision + 1)
+    @_setOptions({'geoSpoof': value}).then(
+      => @getSiteLocations()
+      (err) ->
+        return Promise.reject(err) if err?.code
+        Promise.reject(makeCodedError('STORAGE_ERROR',
+          '保存每站点位置失败：' + (err?.message ? String(err))))
+    )
 
   ###*
   # Return the signal spoof configuration (locale / worker / WebRTC / anti-FP).
@@ -1667,8 +2068,10 @@ class Options
     raw = @_options['signalSpoof']
     hasStored = raw? and typeof raw == 'object' and not Array.isArray(raw)
     cfg = if hasStored then raw else {}
+    mode = if cfg.localeMode in ['off', 'match', 'custom'] then cfg.localeMode else (if cfg.localeEnabled is true then 'custom' else 'off')
     result =
       localeEnabled: cfg.localeEnabled is true
+      localeMode: mode
       locale: if typeof cfg.locale == 'string' then cfg.locale else ''
       workerEnabled: cfg.workerEnabled != false
       webrtcEnabled: cfg.webrtcEnabled is true
@@ -1704,8 +2107,17 @@ class Options
     unless locale == ''
       unless /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(locale)
         return Promise.reject(new Error('语言标签格式不正确，例如 zh-CN、en-US'))
+    # P3-GEO-09：localeMode 三态 —— off（不改写）/ match（按伪时区推断）/ custom（手填标签）。
+    # 旧调用只传 localeEnabled 时保持原语义：true → custom，其余 → off。
+    if cfg.localeMode?
+      mode = String(cfg.localeMode)
+      unless mode in ['off', 'match', 'custom']
+        return Promise.reject(new Error('语言伪装模式只支持 off、match、custom'))
+    else
+      mode = if cfg.localeEnabled is true then 'custom' else 'off'
     value =
-      localeEnabled: cfg.localeEnabled is true
+      localeEnabled: mode is 'custom'
+      localeMode: mode
       locale: locale
       workerEnabled: cfg.workerEnabled != false
       webrtcEnabled: cfg.webrtcEnabled is true
@@ -1737,6 +2149,8 @@ class Options
       confirmDeletion: @_options['-confirmDeletion'] != false
       showExternalProfile: @_options['-showExternalProfile'] != false
       customCss: if typeof @_options['-customCss'] == 'string' then @_options['-customCss'] else ''
+      # P3-X01：界面语言（空串 = 跟随浏览器；非空为 13 个受支持语言之一）。
+      uiLanguage: if typeof @_options['-uiLanguage'] == 'string' then @_options['-uiLanguage'] else ''
     }
 
   ###*
@@ -1781,6 +2195,23 @@ class Options
     if Object::hasOwnProperty.call(cfg, 'customCss')
       css = cfg.customCss
       value['-customCss'] = if typeof css == 'string' then css else if css? then String(css) else ''
+    # P3-X01：界面语言 —— 空串跟随浏览器；其余归一为 13 个受支持语言之一，未知值拒绝。
+    if Object::hasOwnProperty.call(cfg, 'uiLanguage')
+      rawLang = if typeof cfg.uiLanguage == 'string' then cfg.uiLanguage.trim() else ''
+      langKey = rawLang.toLowerCase().replace(/-/g, '_')
+      if langKey == ''
+        canonicalLang = ''
+      else if /^zh($|_)/.test(langKey)
+        canonicalLang = if /(^|_)(hant|tw|hk|mo)($|_)/.test(langKey) then 'zh_TW' else 'zh_CN'
+      else if /^pt($|_)/.test(langKey)
+        canonicalLang = 'pt_BR'
+      else if langKey in ['de', 'en', 'es', 'fr', 'id', 'ja', 'nl', 'ru', 'sv', 'vi']
+        canonicalLang = langKey
+      else
+        canonicalLang = null
+      if canonicalLang == null
+        return Promise.reject makeCodedError('INVALID_LANGUAGE', '不支持的界面语言')
+      value['-uiLanguage'] = canonicalLang
     return Promise.resolve(@getGeneralSettings()) if Object.keys(value).length == 0
     @_setOptions(value).then => @getGeneralSettings()
 
@@ -2768,6 +3199,56 @@ class Options
     )
 
   ###*
+  # Update the rule list text of a RuleListProfile.
+  # Three text formats are supported via the `format` field:
+  #   Switchy: classic Switchy! format with rules and conditions
+  #   AutoProxy: AutoProxy (PAC script) format
+  #   Omega: Omega format with advanced features
+  # An optional `sourceUrl` may be provided for the subscription source.
+  # @param {String} name The RuleListProfile name.
+  # @param {{format: String, ruleText: String, sourceUrl?: String}} cfg Format and rule text plus optional source URL.
+  # @returns {Promise<{}>} The updated profile.
+  ###
+  updateProfileRuleList: (name, cfg) ->
+    @log.method('Options#updateProfileRuleList', this, arguments)
+    profile = OmegaPac.Profiles.byName(name, @_options)
+    return Promise.reject new ProfileNotExistError(name) unless profile
+    unless profile.profileType == 'RuleListProfile'
+      return Promise.reject new Error('只能编辑 RuleListProfile：' + name)
+    if not cfg? or typeof cfg != 'object' or Array.isArray(cfg)
+      return Promise.reject new Error('RuleList 配置应为 {format, ruleText, sourceUrl?, matchProfileName?, defaultProfileName?, headers?} 对象')
+    format = cfg.format
+    unless format in RULE_LIST_FORMATS
+      return Promise.reject new Error('不支持的规则列表格式：' + format)
+    ruleText = cfg.ruleText
+    unless typeof ruleText == 'string'
+      return Promise.reject new Error('规则文本应为字符串')
+    sourceUrl = if Object::hasOwnProperty.call(cfg, 'sourceUrl') and cfg.sourceUrl? then cfg.sourceUrl else undefined
+    matchProfileName = if Object::hasOwnProperty.call(cfg, 'matchProfileName') and cfg.matchProfileName? then cfg.matchProfileName else undefined
+    defaultProfileName = if Object::hasOwnProperty.call(cfg, 'defaultProfileName') and cfg.defaultProfileName? then cfg.defaultProfileName else undefined
+    headers = if Object::hasOwnProperty.call(cfg, 'headers') and Array.isArray(cfg.headers) then cfg.headers.filter (h) -> typeof h?.name == 'string' and h.name? else undefined
+
+    updated = JSON.parse(JSON.stringify(profile))
+    updated.ruleList = ruleText
+    if sourceUrl?
+      updated.sourceUrl = sourceUrl
+    if matchProfileName?
+      updated.matchProfileName = matchProfileName
+    if defaultProfileName?
+      updated.defaultProfileName = defaultProfileName
+    if headers?
+      updated.headers = headers
+    generateSHA256(ruleText).then((hash) =>
+      updated.sha256 = hash
+      OmegaPac.Profiles.updateRevision(updated)
+      OmegaPac.Profiles.dropCache(profile)
+      OmegaPac.Profiles.dropCache(updated)
+      changes = {}
+      changes[OmegaPac.Profiles.nameAsKey(name)] = updated
+      @_setOptions(changes).then -> updated
+    )
+
+  ###*
   # Set the color swatch of any custom profile.
   # @param {String} name The profile name.
   # @param {String} color Hex color in #rrggbb form.
@@ -3096,3 +3577,4 @@ class Options
       @sync.checkChange()
 
 module.exports = Options
+Options.SITE_LOCATION_ERROR_CODES = SITE_LOCATION_ERROR_CODES

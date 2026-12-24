@@ -677,9 +677,10 @@ describe('P2-GEO-04 Nominatim 城市搜索', function () {
       expect(doc.getElementById('geo-lng')).to.not.equal(null);
     });
 
-    it('页面脚本顺序：geospoof-search.js 先于 options.js；不申请剪贴板读取权限', () => {
+    it('页面脚本顺序：i18n → geospoof-search.js → options.js；不申请剪贴板读取权限', () => {
       const scripts = Array.from(doc.querySelectorAll('script[src]')).map((s) => s.getAttribute('src'));
-      expect(scripts).to.deep.equal(['geospoof-search.js', 'options.js']);
+      // js/i18n.js 是 P3-X01 的界面词典，必须先于两个业务脚本加载。
+      expect(scripts).to.deep.equal(['js/i18n.js', 'geospoof-search.js', 'options.js']);
       expect(html).to.not.contain('clipboard.readText');
       expect(html).to.not.contain('clipboardRead');
       const searchSrc = readFile('ui/geospoof-search.js');

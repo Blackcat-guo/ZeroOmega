@@ -13,6 +13,10 @@ import "./js/log_error.js"
 import "./js/omega_debug.js"
 // P2-GEO-01：chrome.debugger 引擎级时区控制器（必须在 background.js 之前加载）。
 import "./js/geo_debugger.js"
+// P3-GEO-01：精度与位置随机化纯函数模块（供 background 的一次性换点闹钟使用）。
+import "./geospoof-precision.js"
+// P3-GEO-02：VPN 同步（必须在 background.js 之前加载；只用事件/一次性闸门，无 setInterval）。
+import "./js/vpn_sync.js"
 import "./js/omega_pac.min.js"
 import "./js/omega_target.min.js"
 import "./js/omega_target_chromium_extension.min.js"

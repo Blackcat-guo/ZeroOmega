@@ -1,4 +1,4 @@
-(function () {
+(function geospoofBootstrap() {
   'use strict';
   /* 位置 / 时区 / 语言 / 反指纹伪装（页面主世界）。
      覆盖：Geolocation.prototype + WebIDL 校验 + WeakMap 槽对象模型 + toJSON 键序 +
@@ -29,7 +29,7 @@
 
   var lat = toNum(cfg.lat, 0);
   var lng = toNum(cfg.lng, 0);
-  var acc = toNum(cfg.accuracy, 10);
+  var acc = toNum(cfg.accuracy, 45);
   var off = toNum(cfg.tzOffset, 0);
   var locale = typeof cfg.locale === 'string' ? cfg.locale : '';
   var antiFp = cfg.antiFingerprint !== false;
@@ -51,11 +51,44 @@
   } catch (e) {}
   var globalObj = typeof window !== 'undefined' ? window
     : (typeof self !== 'undefined' ? self : globalThis);
+  /* P3-GEO-03 F7/F8：父页面把同一份注入脚本以 iframe 自己的 realm 求值（contentWindow/contentDocument
+     访问器触发），iframe 里创建的覆盖函数天然继承 iframe 的 Function.prototype、Worker 也由 iframe
+     自己那份脚本包装。同一 realm 只引导一次，避免与 iframe 自己的 content script 重复安装。 */
+  var BOOT_SYM = typeof Symbol === 'function' ? Symbol.for('geospoof.page.bootstrapped') : '__geospoofPageBootstrapped';
+  try { if (globalObj[BOOT_SYM]) return; } catch (e) {}
+  try { Object.defineProperty(globalObj, BOOT_SYM, { value: true, configurable: false }); } catch (e) {}
   var configEl = el || null;
+  var CONFIG_ELEMENT_ID = configEl && configEl.id ? configEl.id : 'zeroomega-geo-config';
   var realTimeZoneId = 'UTC';
   try {
     realTimeZoneId = new NativeDateTimeFormat().resolvedOptions().timeZone || 'UTC';
   } catch (e) {}
+
+  /* ---------- P3-GEO-01：精度与位置随机化（确定性，纯函数来自 geospoof-precision.js） ----------
+     构建时 geospoof-precision.js 会内联到本脚本之前，因此主世界全局可直接取用。
+     模块缺失（旧测试环境/单独加载本文件）时保持旧行为：原始 accuracy 与坐标。 */
+  var precisionApi = null;
+  try {
+    precisionApi = (typeof GeoSpoofPrecision !== 'undefined' && GeoSpoofPrecision) ||
+      (typeof window !== 'undefined' && window.GeoSpoofPrecision) || null;
+  } catch (e) { precisionApi = null; }
+  if (precisionApi && geoOn) {
+    try {
+      var hasPrecisionConfig = !!(cfg.accuracySetting || cfg.locationPrecision || cfg.precisionCadence);
+      if (hasPrecisionConfig) {
+        var precisionNow = NativeDate.now();
+        var precisionCadence = precisionApi.normalizeCadence(cfg.precisionCadence);
+        var precisionPeriodSeed = precisionApi.periodSeedFor(cfg.precisionSeed, precisionCadence, precisionNow, cfg.precisionSessionId);
+        if (cfg.accuracySetting) {
+          acc = precisionApi.resolveAccuracy(cfg.accuracySetting, cfg.accuracySeed, lat, lng, null,
+            (typeof navigator !== 'undefined' ? navigator : null));
+        }
+        var precisionLocation = precisionApi.applyLocationPrecision(lat, lng, cfg.locationPrecision, precisionPeriodSeed);
+        lat = precisionLocation.lat;
+        lng = precisionLocation.lng;
+      }
+    } catch (e) {}
+  }
 
   /* ---------- safe-random：模块加载时捕获 crypto.getRandomValues（P1-GEO-07） ---------- */
   // 两个 Uint32 的 27+26 高位合成 53 位均匀实数 [0,1)；getRandomValues 缺失/抛错时用加载时
@@ -183,6 +216,9 @@
 
   // stripConstruct：以方法简写承载实现 —— 无 own prototype、无 [[Construct]]，保 name/length；
   // 调用出错时剥掉扩展帧再 rethrow（堆栈清洗）。
+  // iframe realm 求值窗口：stripConstruct 产出的方法/访问器改挂到该 realm 的 Function.prototype（F7）。
+  var adoptTargetFunctionProto = null;
+
   function stripConstruct(impl, name, length) {
     var holder = {
       f() {
@@ -195,6 +231,9 @@
       }
     };
     var fn = holder.f;
+    if (adoptTargetFunctionProto) {
+      try { Object.setPrototypeOf(fn, adoptTargetFunctionProto); } catch (e) {}
+    }
     nameFunction(fn, typeof name === 'string' ? name : '', length);
     return fn;
   }
@@ -207,7 +246,8 @@
       var asCtor = !!(options && options.constructible);
       if (typeof value === 'function') {
         var nativeLen = d && typeof d.value === 'function' ? d.value.length : undefined;
-        if (!asCtor && antiFp) value = stripConstruct(value, typeof name === 'string' ? name : '', nativeLen);
+        var keepShape = !!(options && options.preserveShape);
+        if (!asCtor && antiFp && !keepShape) value = stripConstruct(value, typeof name === 'string' ? name : '', nativeLen);
         else if (!masked.has(value)) nameFunction(value, name, nativeLen);
       }
       Object.defineProperty(obj, name, {
@@ -1769,21 +1809,22 @@
     return etldPlus1(ha) === etldPlus1(hb);
   }
 
-  function installWorkerScopeShim() {
+  function installWorkerScopeShim(win) {
+    win = win || globalObj;
     var payload = JSON.stringify({
       enabled: geoOn, lat: lat, lng: lng, accuracy: acc, tzOffset: off, localeEnabled: localeOn,
       locale: locale, antiFingerprint: antiFp, engineTimezone: engineTimezone
     });
     var shim = '(function(zo){(' + nativeFunctionToString.call(spoofWorkerMain) + ')(zo);})(' + payload + ');\n';
 
-    var NativeBlob = typeof Blob === 'function' ? Blob : null;
-    var NativeURL = typeof URL === 'function' ? URL : null;
-    var NativeUint8Array = typeof Uint8Array === 'function' ? Uint8Array : null;
-    var nativeAtob = typeof atob === 'function' ? atob : null;
+    var NativeBlob = typeof win.Blob === 'function' ? win.Blob : null;
+    var NativeURL = typeof win.URL === 'function' ? win.URL : null;
+    var NativeUint8Array = typeof win.Uint8Array === 'function' ? win.Uint8Array : null;
+    var nativeAtob = typeof win.atob === 'function' ? win.atob : null;
     if (!NativeBlob || !NativeURL || typeof NativeURL.createObjectURL !== 'function') return;
 
     var pageHref = 'about:blank';
-    try { pageHref = location.href; } catch (e) {}
+    try { pageHref = win.location.href; } catch (e) {}
 
     // 跟踪 page 通过 URL.createObjectURL 登记的 Blob，便于后续以 [shim, originalBlob] 拼接。
     var trackedBlobUrls = new Map();
@@ -1827,7 +1868,7 @@
         if (isBase64) {
           var decoder = nativeAtob;
           if (!decoder || !NativeUint8Array) return null;
-          var bin = decoder.call(globalThis, decodeURIComponent(data.replace(/\s+/g, '')));
+          var bin = decoder.call(win, decodeURIComponent(data.replace(/\s+/g, '')));
           var bytes = new NativeUint8Array(bin.length);
           for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 255;
           return new NativeBlob([shim, bytes], { type: 'text/javascript' });
@@ -1874,7 +1915,7 @@
     }
 
     function wrapWorkerCtor(name) {
-      var Native = globalObj[name];
+      var Native = win[name];
       if (typeof Native !== 'function') return;
       var Wrapped = function (url, options) {
         var newTarget = new.target;
@@ -1890,10 +1931,20 @@
         return Reflect.construct(Native, [url, options], newTarget);
       };
       try { mirrorConstructorShape(Wrapped, Native); } catch (e) {}
-      def(globalObj, name, Wrapped, { constructible: true });
+      def(win, name, Wrapped, { constructible: true });
     }
     wrapWorkerCtor('Worker');
     wrapWorkerCtor('SharedWorker');
+    flushWorkerRelay(shim);
+  }
+
+  /* P3-GEO-04：设置到达前由 geospoof-worker-relay.js 接住的早 Worker，现在收到载荷前缀并嵌套启动页面代码。 */
+  function flushWorkerRelay(payload) {
+    try {
+      var api = globalObj.__zoGeoSpoofRelay;
+      if (!api || typeof api.flush !== 'function' || api.flushed === true) return;
+      api.flush(typeof payload === 'string' ? payload : '');
+    } catch (e) {}
   }
 
   /* ======================================================================
@@ -1987,14 +2038,15 @@
       var d = proto && Object.getOwnPropertyDescriptor(proto, 'getStats');
       if (d && typeof d.value === 'function') {
         var nativeGetStats = d.value;
-        def(proto, 'getStats', function getStats() {
+        // F4：getStats 原生为 async function —— 覆盖实现保持 AsyncFunction 形状（[object AsyncFunction]、
+        // 继承 AsyncFunction.prototype、无 own prototype、不可 new），只改返回值内容。
+        var wrappedGetStats = async function getStats() {
           if (!webrtcEnabledNow()) return Reflect.apply(nativeGetStats, this, arguments);
           var result = Reflect.apply(nativeGetStats, this, arguments);
-          if (result && typeof result.then === 'function') {
-            return result.then(function (report) { return scrubStatsReport(report); });
-          }
-          return scrubStatsReport(result);
-        });
+          var report = result && typeof result.then === 'function' ? await result : result;
+          return scrubStatsReport(report);
+        };
+        def(proto, 'getStats', wrappedGetStats, { preserveShape: true });
       }
     } catch (e) {}
 
@@ -2014,6 +2066,159 @@
   }
 
   /* ======================================================================
+   * P3-GEO-03 F6/F7/F8：contentWindow / contentDocument 访问器 + iframe realm 引导
+   * ==================================================================== */
+  var selfSourceCache = null;
+  function patchIframeWindow(win) {
+    if (!win || win === globalObj) return;
+    try {
+      var doc = win.document;
+      if (!doc) return;
+      var docEl = doc.documentElement;
+      if (!docEl) return;
+      var flag = 'data-geospoof-geo-injected';
+      if (typeof docEl.hasAttribute === 'function' && docEl.hasAttribute(flag)) return;
+      var cfgEl = typeof doc.getElementById === 'function' ? doc.getElementById(CONFIG_ELEMENT_ID) : null;
+      if (!cfgEl) {
+        cfgEl = doc.createElement('script');
+        cfgEl.id = CONFIG_ELEMENT_ID;
+        cfgEl.type = 'application/json';
+        if (typeof docEl.appendChild === 'function') docEl.appendChild(cfgEl);
+      }
+      cfgEl.textContent = JSON.stringify(readLiveConfig());
+      if (typeof docEl.setAttribute === 'function') docEl.setAttribute(flag, '1');
+      if (typeof win.eval !== 'function') return;
+      if (!selfSourceCache) {
+        try { selfSourceCache = nativeFunctionToString.call(geospoofBootstrap); } catch (e) { selfSourceCache = null; }
+      }
+      if (!selfSourceCache) return;
+      // 在 iframe 自己的 realm 求值：所有覆盖函数继承 iframe 的 Function.prototype（F7），
+      // iframe 自己的 Worker/SharedWorker 也被同一段脚本包装（F8）。
+      win.eval('(' + selfSourceCache + ')()');
+    } catch (e) { /* 跨源（SecurityError）/ CSP 禁止 eval：交给 iframe 自己的 content script */ }
+  }
+
+  function installFrameAccessors() {
+    try {
+      var IF = globalObj.HTMLIFrameElement;
+      var proto = IF && IF.prototype;
+      if (!proto) return;
+      ['contentWindow', 'contentDocument'].forEach(function (name) {
+        var owner = proto, d = null;
+        while (owner && owner !== Object.prototype) {
+          d = Object.getOwnPropertyDescriptor(owner, name);
+          if (d) break;
+          owner = Object.getPrototypeOf(owner);
+        }
+        if (!d || typeof d.get !== 'function') return;
+        var origGet = d.get;
+        installScrubbedAccessor(proto, name, function () {
+          var value = Reflect.apply(origGet, this, []);
+          try {
+            if (name === 'contentWindow') {
+              if (value) patchIframeWindow(value);
+            } else if (value && value.defaultView) {
+              patchIframeWindow(value.defaultView);
+            }
+          } catch (e) {}
+          return value;
+        });
+      });
+      // 已存在的同源 iframe：主动触碰一次访问器完成引导（跨源异常静默跳过）。
+      try {
+        var frames = document.getElementsByTagName ? document.getElementsByTagName('iframe') : null;
+        if (frames && frames.length) {
+          for (var i = 0; i < frames.length; i++) {
+            try { var w = frames[i].contentWindow; if (w) { if (w.document) { /* 触发 contentDocument 引导 */ } } } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    } catch (e) {}
+  }
+
+  /* ======================================================================
+   * P3-GEO-05 DOM 插入包装（GEO 1.9.2）：9 个入口 + MutationObserver 兜底
+   * ==================================================================== */
+  var geoDomObserver = null;
+  function installDomInsertionWrapping() {
+    var win = globalObj;
+    if (!geoOn || !win) return;
+    function scan(root) { try { walkResultTextNodes(root); } catch (e) {} }
+    function callAfter(obj, name, after) {
+      try {
+        var d = Object.getOwnPropertyDescriptor(obj, name);
+        if (!d || typeof d.value !== 'function') return;
+        var orig = d.value;
+        def(obj, name, function () {
+          var r = Reflect.apply(orig, this, arguments);
+          try { after.call(this, r, arguments); } catch (e) {}
+          return r;
+        });
+      } catch (e) {}
+    }
+    var NodeCtor = win.Node;
+    var np = NodeCtor && NodeCtor.prototype;
+    if (np) {
+      callAfter(np, 'appendChild', function (result) { scan(result || this); });
+      callAfter(np, 'insertBefore', function (result) { scan(result || arguments[0]); });
+      callAfter(np, 'replaceChild', function (result, args) { scan(args && args[0]); });
+    }
+    var ElementCtor = win.Element;
+    var ep = ElementCtor && ElementCtor.prototype;
+    if (ep) {
+      callAfter(ep, 'append', function () { scan(this); });
+      callAfter(ep, 'prepend', function () { scan(this); });
+      callAfter(ep, 'replaceWith', function () { scan(this.parentNode || this); });
+      callAfter(ep, 'insertAdjacentElement', function (result, args) {
+        var pos = String(args && args[0] || '').toLowerCase();
+        scan(result || ((pos === 'beforebegin' || pos === 'afterend') ? this.parentNode : this));
+      });
+      callAfter(ep, 'insertAdjacentHTML', function (result, args) {
+        var pos = String(args && args[0] || '').toLowerCase();
+        scan((pos === 'beforebegin' || pos === 'afterend') ? this.parentNode : this);
+      });
+      // innerHTML setter：保留原生 getter 与描述符 flags，仅包 setter（名称/掩码 "set innerHTML"）。
+      try {
+        var d = Object.getOwnPropertyDescriptor(ep, 'innerHTML');
+        if (d && typeof d.set === 'function') {
+          var origSet = d.set;
+          var wrappedSet = function (value) {
+            Reflect.apply(origSet, this, [value]);
+            scan(this);
+          };
+          if (antiFp) wrappedSet = stripConstruct(wrappedSet, 'set innerHTML', 1);
+          Object.defineProperty(ep, 'innerHTML', {
+            get: d.get,
+            set: wrappedSet,
+            enumerable: !!d.enumerable,
+            configurable: !!d.configurable
+          });
+          if (antiFp) masked.set(wrappedSet, 'set innerHTML');
+        }
+      } catch (e) {}
+    }
+    // MutationObserver 兜底：漏网的插入/文本变更（含 characterData）在下一微任务被扫描。
+    try {
+      var MO = win.MutationObserver || win.WebKitMutationObserver;
+      if (typeof MO === 'function' && document && document.documentElement) {
+        var observer = new MO(function (records) {
+          try {
+            for (var i = 0; i < records.length; i++) {
+              var rec = records[i];
+              if (rec.type === 'characterData') { rewriteTextNode(rec.target); continue; }
+              var added = rec.addedNodes;
+              if (!added) continue;
+              for (var j = 0; j < added.length; j++) scan(added[j]);
+            }
+          } catch (e) {}
+        });
+        observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+        geoDomObserver = observer;
+      }
+    } catch (e) {}
+  }
+
+  /* ======================================================================
    * 安装顺序（masking/toString 已在顶部安装）
    * ==================================================================== */
   if (geoOn) {
@@ -2027,6 +2232,7 @@
       var XsltCtor = typeof XSLTProcessor === 'function' ? XSLTProcessor : null;
       if (XsltCtor) installXsltOverridesOn(XsltCtor);
     } catch (e) {}
+    try { installDomInsertionWrapping(); } catch (e) {}
   }
   if (geoOn || (localeOn && locale)) {
     try { installDateLocaleFormatters(); } catch (e) {}
@@ -2050,8 +2256,14 @@
   /* ---------- Worker 作用域（P1-GEO-06） ---------- */
   if (cfg.workerEnabled !== false && (geoOn || localeOn)) {
     try { installWorkerScopeShim(); } catch (e) {}
+  } else {
+    // 不伪装 worker：也要放行设置到达前被中继接住的早 Worker（以未打补丁的页面代码启动）。
+    try { flushWorkerRelay(''); } catch (e) {}
   }
 
   /* ---------- WebRTC（P1-GEO-05）：始终安装 wrapper，开关按连接懒读 ---------- */
   try { installWebRTC(); } catch (e) {}
+
+  /* ---------- P3-GEO-03：iframe realm 引导（F6 访问器名 / F7 继承 / F8 iframe Worker） ---------- */
+  try { installFrameAccessors(); } catch (e) {}
 })();

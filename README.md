@@ -22,16 +22,25 @@
 - **其他设置**：启动时使用的代理、切换代理后刷新当前页、图标角标显示代理名。
 - **加规则不打断全局**：全新安装默认 `system` 时加第一条站点规则，自动把全局切到 `direct`（不是切到规则的目标代理——那会把所有流量都送进同一代理）；只有命中规则的站点走代理，其余直连。
 - **运行时性能**：白名单匹配结果带容量上限（2048）的 LRU 决策缓存，配置变更或开关切换时自动失效，避免每个请求重复遍历规则与正则。已移除 25 秒 keepAlive 定时器（不再定期唤醒 Service Worker）；内容脚本直接读 `chrome.storage.local`，不再每个页面发消息。
+- **更多代理类型**：PAC 脚本 / PAC URL 代理（选项页编辑，校验 http(s)、拒绝 `file://`）、规则列表代理（Switchy / AutoProxy / Omega 三种格式，可填订阅源 URL、自定义请求头、手动「立即更新」）、虚拟代理等上游 profile 类型。
+- **网络监控与临时规则**：弹窗可进入网络监控页（按标签页查看命中代理的请求，开关 `-monitorWebRequests`）与临时规则页（一次性规则增删）。
+- **同步与备份**：备份页支持 Gist / WebDAV / 内置 `storage.sync` 三后端推送、拉取、冲突强制覆盖与重置；同步状态四态（pristine / sync / conflict / disabled）。
+- **弹窗**：查看当前页命中结果、一键添加站点规则、切换全局代理、进入各子页；固定 368 px 宽，不塌陷。
 
 ### 位置与信号伪装
 
 - **位置与时区伪装**：设置经纬度、精度、时区偏移后，覆盖 `navigator.geolocation`（含 `watchPosition`）、`navigator.permissions.query`、`Date` 的本地时间 getter/setter、`Date.prototype.getTimezoneOffset`、`Intl.DateTimeFormat` 及其 `resolvedOptions().timeZone`。
 - **作用范围**：全部站点 / 仅白名单 / 白名单以外；站点列表支持 `example.com`、`*.example.com`、`=mail.example.com`。
 - **每站点位置**：一条「站点 | 纬度 | 经度 | 时区偏移 | 精度 | 标签」就为该站点单独设位置（多个站点用逗号）；更具体的规则优先，不匹配的站点仍用主位置。
-- **语言伪装（可选）**：同时改写 `navigator.language` / `navigator.languages`、各 `Intl` 构造器的默认区域与 `resolvedOptions().locale`，以及 `Accept-Language` 请求头（通过 `declarativeNetRequest` 动态规则下发，保证脚本层与网络层一致，不会自相矛盾）。
+- **语言伪装（可选）**：同时改写 `navigator.language` / `navigator.languages`、各 `Intl` 构造器的默认区域与 `resolvedOptions().locale`，以及 `Accept-Language` 请求头（通过 `declarativeNetRequest` 动态规则下发，保证脚本层与网络层一致，不会自相矛盾）。语言来源三种模式：`off`（不改写）、`match`（按伪时区自动匹配，内置静态时区→语言表，不联网；每站点位置的时区参与推断，所以东京与巴黎的站点各自看到 `ja-JP` / `fr-FR`；无法推断时保持浏览器原生）、`custom`（手填语言标签）。`match` 模式不改写 `Accept-Language` 请求头（逐站点请求头不在 DNR 能力内）。
 - **Worker 内同样伪装**：把时区与语言注入 `Worker` / `SharedWorker` 作用域，避免 worker 里的 `Date` 暴露真实时区。
 - **限制 WebRTC 泄露**：把 `RTCPeerConnection` 的 `iceTransportPolicy` 固定为 `relay`，不暴露 host 候选。
-- **反指纹加固**：被覆盖的函数 `toString()` 返回 `[native code]`，与原生函数无法区分。
+- **反指纹加固**：被覆盖的函数 `toString()` 返回 `[native code]`，与原生函数无法区分；F1–F8 形状对照（描述符标志、`instanceof`、`[[Prototype]]`、`name`、`getStats` 异步函数形状等），iframe 覆盖继承 iframe 自己的 `Function.prototype` 与其自身的 `Worker`。`Worker` 在设置到达前由中继脚本接管，设置到达后再启动页面代码；DOM 插入的时间文本（偏移 ISO、距当前 ≤10 s）也被改写。
+- **精度与随机化**：精度设置 auto / fixed / range；位置可 `exact` 或 `approximate`（按半径在圆盘内确定性均匀偏移，可设换点节奏 session / hour / day，只注册一次性 `chrome.alarms`，无常驻定时器）。
+- **每站点位置可视化编辑器**：站点多 chip（支持 `geosite:` 站点组、`list:` 链接）、城市搜索（Nominatim，可选）、收藏（最多 50）、每行来源与状态、8 个结构化错误码与告警条；旧的文本协议仍兼容。站点组目录由后台按需下载并缓存（`chrome.alarms` 每周刷新，失败保留旧副本）。
+- **VPN 同步（可选）**：检测出口 IP 与归属地后自动写入位置（4 个 IP echo 顺序 failover、4 个 geo 服务、三层缓存、九步闸门），需授予可选权限 `idle`；关闭即清缓存。
+- **引擎级时区（实验，Chrome）**：通过 `debugger` 权限给标签页下发 `Emulation.setTimezoneOverride`，让引擎层时区也一致；只覆盖时区，位置与语言仍由注入层负责。开启期间浏览器顶部会显示调试提示条。
+- **界面语言**：`uiLanguage` 支持 13 个语言标签（`de en es fr id ja nl pt_BR ru sv vi zh_CN zh_TW`，中文按 script / 地区归一）；随包提供 `zh_CN` 与 `en` 两套字典，其余回退到英文/中文；默认跟随中文。
 
 ### 其他
 
@@ -73,6 +82,10 @@ npm run e2e:setup    # 13 项检查：全新安装 → 界面填代理 → 选�
 npm run e2e:fresh    # 5 项检查：全新安装只加一条规则即可走代理，未命中站点保持直连
 npm run e2e:spoof    # 15 项检查：侧栏导航、时区/语言/Geolocation/权限/反指纹、Accept-Language、弹窗宽度
 npm run e2e:geosites # 8 项检查：每站点位置、allowlist / denylist 作用范围
+npm run e2e:langmap  # 11 项检查：语言 match 模式，两站点按各自时区得到 ja-JP / fr-FR，off 与 custom 不回归
+npm run e2e:debugger # 5 项检查：引擎级时区（debugger 权限 / 授权降级）
+npm run e2e:precision # 6 项检查：精度与位置随机化（同种子同结果、均匀性）
+npm run e2e:badge    # 15 项检查：工具栏角标状态机（代理异常 / 检查菜单 / 命中结果 / 错误计数 / 颜色）
 npm run e2e:shots    # 输出 options / popup 多宽度截图到 tools/e2e/shots/
 npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固定
 ```
@@ -111,6 +124,7 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 - 桌面 Chrome / Chromium：按上面步骤加载 `dist-chrome/`。
 - 手机端：Chrome for Android 官方版目前不提供扩展安装入口；`com.chrome.dev`（Chrome Dev）是否可用取决于该版本是否开启扩展支持。若设置或 `chrome://extensions` 出现扩展入口，可把 `dist-chrome/` 目录导入；若没有入口，需要换用支持 Chrome 扩展的 Chromium 分支（如 Kiwi、Edge Canary 等）。
 - Chrome 版站点规则写入 `chrome.proxy.settings` 的 PAC：命中站点走规则指定的 profile，其他站点回退全局代理。由于 Chrome 没有 `proxy.onRequest`，第三方子资源继承不会像 Firefox 那样逐请求生效；需要覆盖第三方资源域名时请把对应域名也加入站点规则。
+- 权限：`proxy`、`tabs`、`alarms`、`storage`、`unlimitedStorage`、`webRequest`、`contextMenus`、`webRequestAuthProvider`、`declarativeNetRequest`（改写 `Accept-Language`）、`debugger`（引擎级时区，实验，默认关闭，可在 `chrome://extensions` 本扩展详情里撤销）；可选权限 `webNavigation`、`idle`（VPN 同步的活动触发，未授权时降级）。不使用任何常驻 `setInterval`，仅用 `chrome.alarms` 做站点组每周刷新与一次性的精度换点。
 - Chrome 的 PAC 是**静态写入**的，没有逐请求回调，因此实现上有两处必须特别注意（已修复并有回归测试）：
   - 当站点白名单有效时，即使当前 profile 是 `DirectProfile` 或 `FixedProfile`，也必须改走 `pac_script` 模式。直接下发 `mode: 'direct'` / `mode: 'fixed_servers'` 会让规则被静默忽略——这两种模式只能表达「全部直连 / 全部走代理」，无法按站点分流。
   - `siteProxyRules` / `siteProxyEnabled` / `siteProxySubresourceEnabled` 不是 profile key，改动它们不会触发上游 `_setOptions` 的 profile 变更逻辑。已显式监听这三个 key，变化后重新下发 PAC，否则新增规则要等切换 profile 才生效。

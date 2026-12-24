@@ -73,6 +73,10 @@ if (TARGET === 'chrome') {
     'optional permission present: webNavigation');
   check(exists('js/geo_debugger.js'), 'geo debugger script emitted');
   check(permissions.includes('debugger'), 'permission present: debugger');
+  // P3-GEO-02：idle 为可选权限（仅活动触发 resync 需要；未授权降级为无活动触发）。
+  check(Array.isArray(manifest.optional_permissions) && manifest.optional_permissions.includes('idle'),
+    'optional permission present: idle');
+  check(exists('js/vpn_sync.js'), 'vpn sync script emitted');
 } else {
   const gecko = manifest.browser_specific_settings && manifest.browser_specific_settings.gecko;
   check(!!gecko && typeof gecko.id === 'string' && /^[^@]+@[^@]+$/.test(gecko.id), 'gecko id is email-like');
@@ -130,6 +134,29 @@ check(popupScript && popupScript.includes('getSiteProxyProfiles'), 'popup uses g
 check(optionsScript && optionsScript.includes('updateSiteProxyRule'), 'options uses updateSiteProxyRule');
 check(optionsScript && optionsScript.includes('addSiteProxyRule'), 'options uses addSiteProxyRule');
 
+// P3-X01：界面国际化（ui/i18n.js）——字典自检、静态引用完整性、页面接线与语言选择器。
+const i18n = require(path.join(ROOT, 'ui', 'i18n.js'));
+const i18nReport = i18n.validate();
+check(i18nReport.ok, 'i18n zh_CN / en key sets match and placeholders align');
+check(i18nReport.locales.length === 13, 'i18n declares 13 supported locales');
+check(exists('js/i18n.js') && exists('popup/js/i18n.js'), 'i18n script copied for options and popup');
+const popupHtmlText = fs.readFileSync(path.join(DIST, 'popup/index.html'), 'utf8');
+const optionsHtmlText = fs.readFileSync(path.join(DIST, 'options.html'), 'utf8');
+check(optionsHtmlText.includes('src="js/i18n.js"'), 'options page loads i18n script');
+check(popupHtmlText.includes('src="js/i18n.js"'), 'popup page loads i18n script');
+check(optionsHtmlText.includes('id="ui-language"'), 'options general pane exposes uiLanguage selector');
+const i18nRefs = new Set();
+for (const html of [popupHtmlText, optionsHtmlText]) {
+  const re = /data-i18n(?:-[a-z-]+)?="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) i18nRefs.add(m[1]);
+}
+const missingI18nRefs = [...i18nRefs].filter((key) => !i18n.has(key, 'zh_CN') || !i18n.has(key, 'en'));
+check(missingI18nRefs.length === 0, 'all data-i18n references exist in zh_CN and en' + (missingI18nRefs.length ? ': ' + missingI18nRefs.join(', ') : ''));
+check(i18nRefs.size >= 40, 'pages expose data-i18n references (' + i18nRefs.size + ')');
+check(optionsScript && optionsScript.includes('ZeroOmegaI18n') && optionsScript.includes('setGeneralSettings'), 'options wires uiLanguage to general settings and i18n');
+check(popupScript && popupScript.includes('ZeroOmegaI18n') && popupScript.includes('getGeneralSettings'), 'popup follows uiLanguage via general settings and i18n');
+
 // P1-ZO-10：网络监控页（network-inspect 端口渲染 tabInfo；-monitorWebRequests 开关）
 const networkScript = checkPage('popup/network/index.html', 'js/network.js');
 check(networkScript && networkScript.includes('network-inspect'), 'network page connects network-inspect port');
@@ -147,6 +174,32 @@ if (fs.existsSync(extBundlePath)) {
   const extBundle = fs.readFileSync(extBundlePath, 'utf8');
   check(extBundle.includes('setMonitorWebRequests'), 'chromium bundle exposes setMonitorWebRequests');
   check(extBundle.includes('_requestMonitor'), 'chromium bundle tracks _requestMonitor for destroy on disable');
+}
+// P3-GEO-02：background 接线（手动同步 / 停用 / 状态查询）位于独立编译的 js/background.js（非 module bundle）。
+const backgroundScriptPath = path.join(DIST, 'js', 'background.js');
+if (fs.existsSync(backgroundScriptPath)) {
+  const backgroundScript = fs.readFileSync(backgroundScriptPath, 'utf8');
+  check(backgroundScript.includes('SYNC_VPN') && backgroundScript.includes('DISABLE_VPN_SYNC'),
+    'background script wires SYNC_VPN / DISABLE_VPN_SYNC handlers');
+  check(backgroundScript.includes('zeroVpnSync'), 'background script initializes zeroVpnSync');
+}
+
+// P3-GEO-02：VPN 同步（#pane-location VPN 区块 + options.js 独立绑定块 + 独立编译模块）
+check(optionsHtmlText.includes('id="geo-vpn-sync-enabled"'), 'options page has VPN sync toggle');
+check(optionsHtmlText.includes('id="geo-vpn-sync-now"') && optionsHtmlText.includes('id="geo-vpn-resync"'),
+  'options page has VPN sync actions');
+check(optionsHtmlText.includes('id="geo-vpn-sync-ip"'), 'options page shows detected exit IP');
+check(optionsScript && optionsScript.includes('bindVpnSync') && optionsScript.includes('SYNC_VPN'),
+  'options page binds VPN sync actions');
+if (fs.existsSync(path.join(DIST, 'js', 'vpn_sync.js'))) {
+  const vpnSyncScript = fs.readFileSync(path.join(DIST, 'js', 'vpn_sync.js'), 'utf8');
+  check(vpnSyncScript.includes('RESYNC_DEBOUNCE_MS') && vpnSyncScript.includes('SWITCH_SETTLE_MS') &&
+    vpnSyncScript.includes('ENDPOINT_COOLDOWN_MS'), 'vpn sync script emitted with gate constants');
+  check(vpnSyncScript.includes('credentials') && vpnSyncScript.includes('no-store'),
+    'vpn sync requests omit credentials and bypass cache');
+  check(vpnSyncScript.includes('lastSyncedIp') && vpnSyncScript.includes('ipGeoCache'),
+    'vpn sync implements session/local caches');
+  check(!/setInterval\s*\(/.test(vpnSyncScript), 'vpn sync uses no setInterval timer');
 }
 
 const targetBundlePath = path.join(DIST, 'js', 'omega_target.min.js');
