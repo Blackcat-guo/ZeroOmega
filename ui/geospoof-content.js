@@ -66,6 +66,125 @@
     try { return api.resolveLocale({ timezone: cfg.timezone || '', tzOffset: cfg.tzOffset }) || ''; } catch (e) { return ''; }
   }
 
+  /* E 包（t10）：令牌模块（geospoof-tokens.js）由 manifest 在内容脚本之前加载；
+     Node 单测直接 require；缺失时用最小兜底识别令牌族，避免把 geosite:/list: 误当普通模式。 */
+  function tokensApi() {
+    var api = null;
+    try { api = (typeof GeoSpoofTokens !== 'undefined' && GeoSpoofTokens) || null; } catch (e) { api = null; }
+    if (!api && typeof require === 'function') {
+      try { api = require('./geospoof-tokens.js'); } catch (e) { api = null; }
+    }
+    return api || null;
+  }
+
+  function classifyScopeToken(raw) {
+    var api = tokensApi();
+    if (api && typeof api.classifyToken === 'function') {
+      try { return api.classifyToken(raw); } catch (e) { /* fall through */ }
+    }
+    if (typeof raw !== 'string') return { ok: false, kind: 'invalid', error: 'INVALID_TOKEN', reason: '令牌必须是字符串' };
+    var text = raw.trim();
+    if (!text) return { ok: false, kind: 'invalid', error: 'EMPTY_TOKEN', reason: '令牌不能为空' };
+    if (/^geosite:/i.test(text)) return { ok: true, kind: 'geosite', token: 'geosite:' + text.slice(8).toLowerCase() };
+    var hadPrefix = /^list:/i.test(text);
+    if (hadPrefix || /^https?:\/\//i.test(text)) {
+      var body = hadPrefix ? text.slice(5).trim() : text;
+      if (/^https:\/\//i.test(body) && /\.(?:txt|list|conf|ya?ml)(?:[?#]|$)/i.test(body)) {
+        try {
+          var u = new URL(body);
+          if (u.protocol === 'https:') return { ok: true, kind: 'list', token: 'list:' + u.href, url: u.href };
+        } catch (e) {}
+      }
+      if (hadPrefix) return { ok: false, kind: 'list', error: 'LINK_INVALID', reason: '列表链接无效' };
+    }
+    return { ok: false, kind: 'pattern', error: 'NOT_TOKEN', reason: '不是令牌' };
+  }
+
+  /* 只返回「有效 geosite/list 令牌」的规范串（去重）；非法/普通模式不在此列。 */
+  function collectScopeTokens(geo) {
+    geo = geo && typeof geo === 'object' ? geo : {};
+    var out = [];
+    function scan(raw) {
+      var c = classifyScopeToken(raw);
+      if (c && c.ok === true && (c.kind === 'geosite' || c.kind === 'list') && out.indexOf(c.token) < 0) out.push(c.token);
+    }
+    if (geo.scopeMode === 'allowlist' || geo.scopeMode === 'denylist') {
+      var scope = Array.isArray(geo.scopeList) ? geo.scopeList : [];
+      for (var i = 0; i < scope.length; i++) scan(scope[i]);
+      var links = Array.isArray(geo.listLinks) ? geo.listLinks : [];
+      for (var li = 0; li < links.length; li++) scan(links[li]);
+    }
+    var sites = Array.isArray(geo.siteLocations) ? geo.siteLocations : [];
+    for (var j = 0; j < sites.length; j++) {
+      var loc = sites[j];
+      var pats = loc && Array.isArray(loc.patterns) ? loc.patterns : [];
+      for (var k = 0; k < pats.length; k++) scan(pats[k]);
+    }
+    return out;
+  }
+
+  /* 后台 resolve 回包 → 规范化决策表（key = 规范令牌）。接受数组或对象映射；
+     无法识别的条目忽略（调用方按 unavailable 处理）。 */
+  function normalizeTokenDecisions(raw) {
+    var list = raw;
+    if (list && typeof list === 'object' && !Array.isArray(list)) {
+      if (Array.isArray(list.tokens)) list = list.tokens;
+      else if (list.result && Array.isArray(list.result.tokens)) list = list.result.tokens;
+      else if (list.result && list.result.tokens && typeof list.result.tokens === 'object') list = list.result.tokens;
+    }
+    var map = Object.create(null);
+    if (Array.isArray(list)) {
+      for (var i = 0; i < list.length; i++) {
+        var d = list[i];
+        if (d && typeof d === 'object' && typeof d.token === 'string' && d.token) map[d.token] = d;
+      }
+    } else if (list && typeof list === 'object') {
+      for (var key in list) {
+        if (!Object.prototype.hasOwnProperty.call(list, key)) continue;
+        var v = list[key];
+        if (v && typeof v === 'object') {
+          var copy = {};
+          for (var f in v) copy[f] = v[f];
+          if (typeof copy.token !== 'string' || !copy.token) copy.token = key;
+          map[key] = copy;
+        }
+      }
+    }
+    return map;
+  }
+
+  function lookupTokenDecision(decisions, canonical, raw) {
+    if (!decisions || typeof decisions !== 'object') return null;
+    if (decisions[canonical]) return decisions[canonical];
+    if (raw != null && decisions[raw]) return decisions[raw];
+    // Map 实例支持
+    if (typeof decisions.get === 'function') {
+      try {
+        var byCanon = decisions.get(canonical);
+        if (byCanon) return byCanon;
+        if (raw != null) return decisions.get(raw) || null;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function acceptLanguageFor(cfg) {
+    var api = tokensApi();
+    if (api && typeof api.acceptLanguageDecision === 'function') {
+      try { return api.acceptLanguageDecision(cfg); } catch (e) {}
+    }
+    var mode = cfg && (cfg.localeMode === 'match' || cfg.localeMode === 'custom' || cfg.localeMode === 'off')
+      ? cfg.localeMode : (cfg && cfg.localeEnabled === true ? 'custom' : 'off');
+    var locale = cfg && typeof cfg.locale === 'string' ? cfg.locale.trim() : '';
+    var enabled = mode !== 'off' && !!(cfg && cfg.localeEnabled === true && locale);
+    var value = '';
+    if (enabled) {
+      var primary = locale.split('-')[0];
+      value = primary && primary !== locale ? locale + ',' + primary + ';q=0.9' : locale;
+    }
+    return { enabled: enabled, mode: enabled ? mode : 'off', locale: enabled ? locale : '', value: value };
+  }
+
   function normalize(raw) {
     raw = raw && typeof raw === 'object' ? raw : {};
     var preserve = raw.preserveGeolocationPrompt;
@@ -99,8 +218,9 @@
     };
   }
 
+  /* P3-GEO-07/GEO 7.3：位置、语言或 WebRTC 任一开启都要注入（WebRTC-only 也要包装）。 */
   function isActive(cfg) {
-    return !!(cfg && (cfg.enabled === true || cfg.localeEnabled === true));
+    return !!(cfg && (cfg.enabled === true || cfg.localeEnabled === true || cfg.webrtcEnabled === true));
   }
 
   /* ======================= 模式解析 / 编译（GEO §3.2） ======================= */
@@ -495,37 +615,118 @@
 
   /* 选出 target（顶层 URL）命中的最具体站点位置。站点模式不允许路径 / 裸 `*`。
      返回候选 {location, pattern, typed, labels, hostKind, scheme, port, entries, updatedAt, id} 或 null。 */
-  function pickSiteLocation(geo, target) {
+  function makeTokenCandidate(loc, tok, entries, index) {
+    var n = toNum(entries, 1);
+    if (!(n > 0)) n = 1;
+    return {
+      location: loc,
+      pattern: { ok: true, token: tok.token, kind: tok.kind, typed: false, entries: n },
+      token: tok.token,
+      kind: tok.kind,
+      typed: 0,
+      labels: 0,
+      hostKind: 0,
+      scheme: 0,
+      port: 0,
+      entries: n,
+      updatedAt: toNum(loc.updatedAt, 0),
+      id: String(loc.id == null ? ('loc-' + index) : loc.id)
+    };
+  }
+
+  /* 选出 target（顶层 URL）命中的最具体站点位置。普通模式不允许路径 / 裸 `*`；
+     geosite:/list: 令牌由后台 resolve 的 decisions 判定（typed=0，entries=组/列表条目数）。
+     decisions 省略时令牌一律不命中并记入 unknownTokens。
+     返回 {candidate, unknownTokens}；公开的 pickSiteLocation 只返回 candidate。 */
+  function pickSiteLocationDetailed(geo, target, decisions) {
     var list = geo && Array.isArray(geo.siteLocations) ? geo.siteLocations : [];
     var parsed = parseTarget(target);
-    if (!parsed) return null;
+    var unknown = [];
+    if (!parsed) return { candidate: null, unknownTokens: unknown };
     var best = null;
     for (var i = 0; i < list.length; i++) {
       var loc = list[i];
       if (!loc || typeof loc !== 'object') continue;
       var pats = Array.isArray(loc.patterns) ? loc.patterns : [];
       for (var j = 0; j < pats.length; j++) {
-        var compiled = compilePattern(pats[j], { allowPath: false, allowBareStar: false });
+        var raw = pats[j];
+        var tok = classifyScopeToken(raw);
+        if (tok && (tok.kind === 'geosite' || tok.kind === 'list')) {
+          if (tok.ok !== true) { unknown.push(typeof raw === 'string' ? raw.trim() : String(raw)); continue; }
+          var d = lookupTokenDecision(decisions, tok.token, typeof raw === 'string' ? raw.trim() : raw);
+          if (!d) { unknown.push(tok.token); continue; }
+          if (d.unavailable === true) { unknown.push(tok.token); continue; }
+          if (d.matched !== true) continue;
+          var tcand = makeTokenCandidate(loc, tok, d.entries, i);
+          if (!best || compareSiteLocation(tcand, best) < 0) best = tcand;
+          continue;
+        }
+        var compiled = compilePattern(raw, { allowPath: false, allowBareStar: false });
         if (!compiled.ok) continue;
         if (!matchCompiled(compiled, parsed)) continue;
         var cand = makeCandidate(loc, compiled, i);
         if (!best || compareSiteLocation(cand, best) < 0) best = cand;
       }
     }
-    return best;
+    return { candidate: best, unknownTokens: uniqueStrings(unknown) };
+  }
+
+  function pickSiteLocation(geo, target, decisions) {
+    return pickSiteLocationDetailed(geo, target, decisions).candidate;
+  }
+
+  function uniqueStrings(list) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      if (typeof s === 'string' && s && out.indexOf(s) < 0) out.push(s);
+    }
+    return out;
   }
 
   /* ======================= 作用范围 / 受限 URL（GEO §3.1） ======================= */
 
-  function inScope(geo, target) {
-    var mode = geo && geo.scopeMode;
-    if (mode !== 'allowlist' && mode !== 'denylist') return true;
-    var list = geo && Array.isArray(geo.scopeList) ? geo.scopeList : [];
-    var hit = false;
-    for (var i = 0; i < list.length; i++) {
-      if (hostMatches(list[i], target)) { hit = true; break; }
+  /* 单条作用域模式求值：geosite:/list: 令牌看后台 decisions；普通模式走本地编译。
+     返回 {hit, unknown?, token?, error?}。 */
+  function scopePatternDecision(raw, target, decisions) {
+    if (typeof raw !== 'string') return { hit: false };
+    var text = raw.trim();
+    if (!text) return { hit: false };
+    var tok = classifyScopeToken(text);
+    if (tok && (tok.kind === 'geosite' || tok.kind === 'list')) {
+      if (tok.ok !== true) return { hit: false, unknown: true, token: text, error: tok.error };
+      var d = lookupTokenDecision(decisions, tok.token, text);
+      if (!d || d.unavailable === true) {
+        return { hit: false, unknown: true, token: tok.token, error: (d && d.error) || 'UNAVAILABLE' };
+      }
+      return { hit: d.matched === true, token: tok.token, error: d.error || null };
     }
-    return mode === 'allowlist' ? hit : !hit;
+    return { hit: hostMatches(text, target) };
+  }
+
+  /* 返回 {inScope, unknownTokens}：未知/下载失败的令牌按「不命中」处理并记入 unknownTokens。 */
+  function evaluateScope(geo, target, decisions) {
+    var mode = geo && geo.scopeMode;
+    var unknown = [];
+    if (mode !== 'allowlist' && mode !== 'denylist') return { inScope: true, unknownTokens: unknown };
+    var entries = [];
+    var list = geo && Array.isArray(geo.scopeList) ? geo.scopeList : [];
+    for (var i = 0; i < list.length; i++) entries.push(list[i]);
+    /* 与后台 evaluateScope 对齐：allowlist/denylist 时 listLinks 也作为范围条目。 */
+    var links = geo && Array.isArray(geo.listLinks) ? geo.listLinks : [];
+    for (var k = 0; k < links.length; k++) entries.push(links[k]);
+    var hit = false;
+    for (var j = 0; j < entries.length; j++) {
+      var res = scopePatternDecision(entries[j], target, decisions);
+      if (res.unknown) unknown.push(res.token);
+      if (res.hit) hit = true;
+    }
+    return { inScope: mode === 'allowlist' ? hit : !hit, unknownTokens: uniqueStrings(unknown) };
+  }
+
+  function inScope(geo, target, decisions) {
+    return evaluateScope(geo, target, decisions).inScope;
   }
 
   /* 受限 URL：前缀（about:/chrome:/chrome-extension:/file:/data:/blob:…）或受限域。
@@ -553,8 +754,13 @@
   /* ======================= 解析顺序（GEO §3.5.4） ======================= */
 
   /* 纯函数：总开关 → 受限 URL → Filters → 最具体 site location → （逐页变换交给 page.js）。
-     任一步不通过返回 null；通过返回规范化后的注入配置。 */
-  function resolveConfig(geo, signals, topUrl, runtime) {
+     任一步不通过返回 null；通过返回规范化后的注入配置。
+     decisions 为后台 geoSpoofResolveScope 的令牌决策表（可选）；缺省时令牌不命中并记 unknownToken。 */
+  function resolveConfig(geo, signals, topUrl, runtime, decisions) {
+    return resolveConfigDetailed(geo, signals, topUrl, runtime, decisions).cfg;
+  }
+
+  function resolveConfigDetailed(geo, signals, topUrl, runtime, decisions) {
     geo = geo && typeof geo === 'object' ? geo : {};
     signals = signals && typeof signals === 'object' ? signals : {};
 
@@ -567,6 +773,7 @@
       lat: geo.lat, lng: geo.lng, accuracy: geo.accuracy, tzOffset: geo.tzOffset,
       localeEnabled: localeMode !== 'off',
       localeMode: localeMode,
+      timezone: geo.timezone,
       locale: signals.locale || '',
       workerEnabled: signals.workerEnabled !== false,
       webrtcEnabled: signals.webrtcEnabled === true,
@@ -581,26 +788,29 @@
       precisionSessionId: runtime && runtime.sessionId != null ? String(runtime.sessionId) : ''
     });
 
-    /* ① 总开关：位置伪装或语言伪装任一开启才注入（沿用旧语义）。 */
-    if (!isActive(cfg)) return null;
+    /* ① 总开关：位置伪装、语言伪装或 WebRTC 任一开启才注入。 */
+    if (!isActive(cfg)) return { cfg: null, unknownTokens: [] };
     /* ② 受限 URL：顶层页面受限时，tab 内任何 frame 都不注入。 */
-    if (isRestrictedUrl(topUrl)) return null;
-    /* ③ Filters：按标签页顶层 URL 判定 allowlist / denylist。 */
-    if (!inScope(geo, topUrl)) return null;
+    if (isRestrictedUrl(topUrl)) return { cfg: null, unknownTokens: [] };
+    /* ③ Filters：按标签页顶层 URL 判定 allowlist / denylist（含 geosite:/list: 令牌）。 */
+    var scopeResult = evaluateScope(geo, topUrl, decisions);
+    var unknown = scopeResult.unknownTokens.slice();
+    if (!scopeResult.inScope) return { cfg: null, unknownTokens: unknown };
     /* ④ 最具体的每站点位置：只替换 location / timezone / label，其余仍为全局值。 */
-    var site = pickSiteLocation(geo, topUrl);
-    if (site) applySiteLocation(cfg, site);
+    var picked = pickSiteLocationDetailed(geo, topUrl, decisions);
+    unknown = uniqueStrings(unknown.concat(picked.unknownTokens));
+    if (picked.candidate) applySiteLocation(cfg, picked.candidate);
     /* ④b P3-GEO-09：match 模式在站点时区应用之后再推语言 —— 每站点位置时区不同，
        两个站点看到的 navigator.language 也就不同。推不出语言时保持不改写（清空 locale）。 */
     if (cfg.localeMode === 'match') {
       var matched = resolveMatchLocale(cfg);
       cfg.locale = matched || '';
       cfg.localeEnabled = !!matched;
-      // 推不出语言且位置伪装也关着：整体不激活、不注入。
-      if (!cfg.enabled && !cfg.localeEnabled) return null;
+      // 推不出语言且位置伪装与 WebRTC 也都关着：整体不激活、不注入。
+      if (!cfg.enabled && !cfg.localeEnabled && !cfg.webrtcEnabled) return { cfg: null, unknownTokens: unknown };
     }
     /* ⑤ 逐页变换：在 geospoof-page.js 主世界脚本内按 cfg 执行。 */
-    return cfg;
+    return { cfg: cfg, unknownTokens: unknown };
   }
 
   function applySiteLocation(cfg, cand) {
@@ -680,11 +890,40 @@
     return null;
   }
 
-  function sendInjected(rt, cfg) {
+  function sendInjected(rt, cfg, meta) {
     if (!rt || typeof rt.sendMessage !== 'function') return;
     var msg = { method: 'geoSpoofInjected', noReply: true };
     if (cfg && typeof cfg.label === 'string' && cfg.label) msg.label = cfg.label;
     if (cfg && cfg.siteLocationId) msg.siteLocationId = cfg.siteLocationId;
+    if (meta && Array.isArray(meta.unknownTokens) && meta.unknownTokens.length) msg.reason = 'unknownToken';
+    /* GEO 5.4 / G6：match 模式的语言由内容脚本逐页解析（站点时区/全局时区），
+       经回执交给后台按 tab 下发 Accept-Language 会话规则；custom/off 沿用后台全局规则 9001。 */
+    if (cfg && cfg.localeMode === 'match') {
+      var al = acceptLanguageFor(cfg);
+      msg.acceptLanguage = {
+        mode: al.enabled ? 'match' : 'off',
+        locale: al.enabled ? al.locale : '',
+        value: al.enabled ? al.value : ''
+      };
+    }
+    try {
+      var p = rt.sendMessage(msg);
+      if (p && typeof p.then === 'function') p.then(function () {}, function () {});
+    } catch (e) {}
+  }
+
+  /* 热更新（已注入文档）：只同步 Accept-Language 决策，不算作新注入；
+     后台据此更新/移除该 tab 的会话规则而不重复记注入回执。 */
+  function sendAcceptLanguageUpdate(rt, cfg) {
+    if (!rt || typeof rt.sendMessage !== 'function') return;
+    var al = cfg ? acceptLanguageFor(cfg) : { enabled: false, locale: '', value: '' };
+    var enabled = !!(cfg && cfg.localeMode === 'match' && al.enabled);
+    var msg = {
+      method: 'geoSpoofInjected',
+      noReply: true,
+      update: true,
+      acceptLanguage: { mode: enabled ? 'match' : 'off', locale: enabled ? al.locale : '', value: enabled ? al.value : '' }
+    };
     try {
       var p = rt.sendMessage(msg);
       if (p && typeof p.then === 'function') p.then(function () {}, function () {});
@@ -723,21 +962,68 @@
     } catch (e) {}
   }
 
-  /* 把配置写入 JSON 节点并注入主世界脚本。同一文档只注入一次（data-zeroomega-geo-injected）。
+  function findConfigElement() {
+    return typeof document.getElementById === 'function' ? document.getElementById(CONFIG_ID) : null;
+  }
+
+  function createConfigElement(docEl) {
+    var el = document.createElement('script');
+    el.id = CONFIG_ID;
+    el.type = 'application/json';
+    docEl.appendChild(el);
+    return el;
+  }
+
+  /* 通知主世界页面脚本重读配置（与 geo-inject 约定：document 上冒泡的 CustomEvent 'geospoof:config'）。 */
+  function dispatchConfigEvent(cfg) {
+    if (!document || typeof document.dispatchEvent !== 'function') return;
+    var ev = null;
+    try { if (typeof CustomEvent === 'function') ev = new CustomEvent('geospoof:config', { detail: { cfg: cfg } }); } catch (e) { ev = null; }
+    if (!ev) {
+      try { if (typeof Event === 'function') ev = new Event('geospoof:config'); } catch (e) { ev = null; }
+    }
+    try {
+      if (ev) document.dispatchEvent(ev);
+      else document.dispatchEvent({ type: 'geospoof:config', detail: { cfg: cfg } });
+    } catch (e) {}
+  }
+
+  /* 后台 resolve 回包 → 决策表。tokens 来自 geospoofResolveScope；失败/缺项按不可用处理（调用方记 unknownToken）。 */
+  function requestTokenDecisions(tokens, topUrl, rt, cb) {
+    if (!Array.isArray(tokens) || !tokens.length) { cb(Object.create(null)); return; }
+    if (!rt || typeof rt.sendMessage !== 'function') { cb(Object.create(null)); return; }
+    var done = false;
+    function finish(resp) {
+      if (done) return;
+      done = true;
+      var raw = resp;
+      try {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) { cb(Object.create(null)); return; }
+      } catch (e) {}
+      if (raw && raw.error) { cb(Object.create(null)); return; }
+      if (raw && raw.result !== undefined && raw.result !== null) raw = raw.result;
+      cb(normalizeTokenDecisions(raw));
+    }
+    try {
+      var pending = rt.sendMessage({ method: 'geoSpoofResolveScope', tokens: tokens.slice(), url: topUrl || '' }, function (resp) {
+        finish(resp);
+      });
+      if (pending && typeof pending.then === 'function') {
+        pending.then(function (resp) { finish(resp); }, function () { finish(null); });
+      }
+    } catch (e) { finish(null); }
+  }
+
+  /* 把配置写入 JSON 节点并注入主世界脚本。同一文档只注入一次（data-geospoof-injected）。
      回执只在脚本 onload 成功且 geoOn（cfg.enabled === true）时发送一次；加载失败不发。 */
-  function inject(cfg, rt) {
+  function inject(cfg, rt, meta) {
     if (!isActive(cfg) || !rt || typeof rt.getURL !== 'function') return false;
     var docEl = document.documentElement || document;
     if (!docEl) return false;
     if (typeof docEl.hasAttribute === 'function' && docEl.hasAttribute(INJECT_FLAG)) return false;
 
-    var el = typeof document.getElementById === 'function' ? document.getElementById(CONFIG_ID) : null;
-    if (!el) {
-      el = document.createElement('script');
-      el.id = CONFIG_ID;
-      el.type = 'application/json';
-      docEl.appendChild(el);
-    }
+    var el = findConfigElement();
+    if (!el) el = createConfigElement(docEl);
     el.textContent = JSON.stringify(cfg);
 
     var script = document.createElement('script');
@@ -750,7 +1036,7 @@
       } catch (e) {}
       if (!receiptSent && cfg.enabled === true) {
         receiptSent = true;
-        sendInjected(rt, cfg);
+        sendInjected(rt, cfg, meta);
       }
     };
     docEl.appendChild(script);
@@ -758,17 +1044,89 @@
     return true;
   }
 
+  /* 首次注入走 inject()；已注入文档的热更新只重写 #geo-config 文本并 dispatch 'geospoof:config'，
+     不重新追加 geospoof-page.js、不重复发注入回执。 */
+  function applyResolvedConfig(cfg, rt, meta) {
+    var docEl = document.documentElement || document;
+    if (!docEl) return false;
+    var injected = typeof docEl.hasAttribute === 'function' && docEl.hasAttribute(INJECT_FLAG);
+    if (!injected) return inject(cfg, rt, meta);
+    var el = findConfigElement();
+    if (!el) el = createConfigElement(docEl);
+    el.textContent = JSON.stringify(cfg);
+    dispatchConfigEvent(cfg);
+    return true;
+  }
+
+  /* 热更新后不再激活（作用域移出/开关关闭/受限）：已注入文档写 '{}' 并通知页面停用；
+     未注入过则不触碰 DOM。 */
+  function deactivateAppliedConfig() {
+    var docEl = document.documentElement || document;
+    if (!docEl) return false;
+    var injected = typeof docEl.hasAttribute === 'function' && docEl.hasAttribute(INJECT_FLAG);
+    var el = findConfigElement();
+    if (!injected && !el) return false;
+    if (!el) el = createConfigElement(docEl);
+    el.textContent = '{}';
+    dispatchConfigEvent({});
+    return true;
+  }
+
   function boot(rt) {
-    function handle(items) {
+    var seq = 0;
+    var lastCfg = null;
+    var updateSeen = false;
+
+    function applyItems(items, isUpdate) {
+      var my = ++seq;
       var geo = (items && items.geoSpoof) || {};
       var signals = (items && items.signalSpoof) || {};
       resolveTopUrl(rt, window, location, function (topUrl) {
+        if (my !== seq) return;
         var runtime = items && items.geoSpoofPrecision && typeof items.geoSpoofPrecision === 'object' ? items.geoSpoofPrecision : null;
-        var cfg = resolveConfig(geo, signals, topUrl, runtime);
-        if (!cfg) { abortWorkerRelay(); return; }
-        if (cfg.workerEnabled === false) abortWorkerRelay();
-        inject(cfg, rt);
+        /* F5：geosite:/list: 令牌一次批量交给后台解析（已缓存组/列表不会重复下载；普通模式零额外消息）。 */
+        var tokenList = collectScopeTokens(geo);
+        requestTokenDecisions(tokenList, topUrl, rt, function (decisions) {
+          if (my !== seq) return;
+          var detailed = resolveConfigDetailed(geo, signals, topUrl, runtime, decisions);
+          var cfg = detailed.cfg;
+          var meta = { unknownTokens: uniqueStrings(detailed.unknownTokens) };
+          if (!cfg) {
+            abortWorkerRelay();
+            var wasMatch = !!(lastCfg && lastCfg.localeMode === 'match');
+            deactivateAppliedConfig();
+            lastCfg = null;
+            if (isUpdate && wasMatch) sendAcceptLanguageUpdate(rt, null);
+            return;
+          }
+          if (cfg.workerEnabled === false) abortWorkerRelay();
+          var prevMatch = !!(lastCfg && lastCfg.localeMode === 'match');
+          applyResolvedConfig(cfg, rt, meta);
+          lastCfg = cfg;
+          if (isUpdate) {
+            if (cfg.localeMode === 'match') sendAcceptLanguageUpdate(rt, cfg);
+            else if (prevMatch) sendAcceptLanguageUpdate(rt, null);
+          }
+        });
       });
+    }
+
+    function handle(items) { applyItems(items, false); }
+    function onUpdate(items) { applyItems(items, true); }
+
+    /* F1 内容脚本端：后台广播 {method:'geoSpoofUpdate', items:{geoSpoof,signalSpoof,geospoofPrecision}}
+       → 重算作用域/站点位置/语言并热更新当前已打开标签页（无需刷新）。不占用响应通道。 */
+    if (rt && rt.onMessage && typeof rt.onMessage.addListener === 'function') {
+      try {
+        rt.onMessage.addListener(function (request) {
+          try {
+            if (!request || request.method !== 'geoSpoofUpdate') return;
+            updateSeen = true;
+            var items = request.items && typeof request.items === 'object' ? request.items : {};
+            onUpdate(items);
+          } catch (e) {}
+        });
+      } catch (e) {}
     }
 
     /* 在任何异步 storage 读取之前：先让页面世界的中继接住早创建的 inline Worker。 */
@@ -784,6 +1142,8 @@
           try {
             if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) return;
           } catch (e) {}
+          /* 广播先于 storage 回包到达时以广播为准，避免旧存储覆盖新配置。 */
+          if (updateSeen) return;
           handle(items || {});
         });
         return;
@@ -795,6 +1155,7 @@
       var pending = rt.sendMessage({ method: 'getSpoofConfig' }, function (resp) {
         var data = resp && resp.result ? resp.result : resp;
         if (!data) return;
+        if (updateSeen) return;
         handle({ geoSpoof: data.geo, signalSpoof: data.signals });
       });
       if (pending && typeof pending.then === 'function') pending.then(function () {}, function () {});
@@ -814,17 +1175,28 @@
     hostMatches: hostMatches,
     compareSiteLocation: compareSiteLocation,
     pickSiteLocation: pickSiteLocation,
+    pickSiteLocationDetailed: pickSiteLocationDetailed,
     inScope: inScope,
+    evaluateScope: evaluateScope,
+    collectScopeTokens: collectScopeTokens,
+    normalizeTokenDecisions: normalizeTokenDecisions,
+    requestTokenDecisions: requestTokenDecisions,
     isRestrictedUrl: isRestrictedUrl,
     resolveConfig: resolveConfig,
+    resolveConfigDetailed: resolveConfigDetailed,
+    acceptLanguageFor: acceptLanguageFor,
     applySiteLocation: applySiteLocation,
     fromStored: fromStored,
     extractTopUrl: extractTopUrl,
     resolveTopUrl: resolveTopUrl,
     inject: inject,
+    applyResolvedConfig: applyResolvedConfig,
+    deactivateAppliedConfig: deactivateAppliedConfig,
+    dispatchConfigEvent: dispatchConfigEvent,
     injectWorkerRelay: injectWorkerRelay,
     abortWorkerRelay: abortWorkerRelay,
     sendInjected: sendInjected,
+    sendAcceptLanguageUpdate: sendAcceptLanguageUpdate,
     HOST_KIND_RANK: HOST_KIND_RANK,
     MAX_PATTERN_LENGTH: MAX_PATTERN_LENGTH,
     MAX_HOST_LENGTH: MAX_HOST_LENGTH,

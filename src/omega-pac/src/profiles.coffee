@@ -401,7 +401,8 @@ module.exports = exports =
         refs = {}
         refs[exports.nameAsKey(profile.defaultProfileName)] =
           profile.defaultProfileName
-        for rule in profile.rules
+        # VirtualProfile 复用本 handler 且可以没有 rules 字段（仅默认目标）。
+        for rule in (profile.rules ? [])
           refs[exports.nameAsKey(rule.profileName)] = rule.profileName
         refs
       analyze: (profile) -> profile.rules

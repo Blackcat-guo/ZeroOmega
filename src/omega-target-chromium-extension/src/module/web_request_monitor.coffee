@@ -123,9 +123,11 @@ module.exports = class WebRequestMonitor
             callback('timeout', reqInfo)
       @_recentRequests.pop()
 
-  _requestHeadersReceived: (req) ->
+  _requestHeadersReceived: (req, responseHeaders) ->
     reqInfo = @_requests[req.requestId]
     return unless reqInfo
+    # T11（网络监控页列）：从响应头提取 content-type / content-length 供记录展示。
+    @_applyResponseMeta(reqInfo, responseHeaders ? req.responseHeaders)
     reqInfo.noTimeout = true
     if reqInfo.timeoutCalled
       for callback in @_callbacks
@@ -162,10 +164,30 @@ module.exports = class WebRequestMonitor
     for callback in @_callbacks
       callback('error', req)
 
-  _requestDone: (req) ->
+  _requestDone: (req, responseHeaders) ->
+    # T11：onCompleted 以 extraInfoSpec 请求了 responseHeaders；部分 Chrome 版本把
+    # 响应头放在 details.responseHeaders，部分以第二参数传入，两者都兼容。
+    @_applyResponseMeta(req, responseHeaders ? req?.responseHeaders)
     for callback in @_callbacks
       callback('done', req)
     delete @_requests[req.requestId]
+
+  # 把响应头中的 content-length / content-type 归一化到记录（供网络监控页展示）。
+  _applyResponseMeta: (req, responseHeaders) ->
+    return req unless req? and Array.isArray(responseHeaders)
+    contentLength = null
+    contentType = null
+    for header in responseHeaders
+      continue unless header and header.name
+      lname = String(header.name).toLowerCase()
+      if lname is 'content-length'
+        value = Number(header.value)
+        contentLength = value if isFinite(value) and value >= 0
+      else if lname is 'content-type'
+        contentType = String(header.value) if header.value?
+    req.contentLength = contentLength if contentLength?
+    req.contentType = contentType if contentType
+    req
 
   eventCategory:
     start: 'ongoing'

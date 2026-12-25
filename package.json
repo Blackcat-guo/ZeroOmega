@@ -20,7 +20,8 @@
     "e2e:debugger": "node tools/e2e/geo-debugger-flow.js",
     "e2e:precision": "node tools/e2e/geo-precision-flow.js",
     "e2e:langmap": "node tools/e2e/geo-language-flow.js",
-    "e2e:badge": "node tools/e2e/badge-flow.js"
+    "e2e:badge": "node tools/e2e/badge-flow.js",
+    "e2e:rulelist": "node tools/e2e/rulelist-flow.js"
   },
   "devDependencies": {
     "browserify": "17.0.0",

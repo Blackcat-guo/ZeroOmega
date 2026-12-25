@@ -20,7 +20,8 @@ const MANIFEST_PATH = path.join(EXT, 'overlay', 'manifest-chrome.json');
 const PRELOAD_SRC = fs.readFileSync(path.join(EXT, 'src', 'coffee', 'background_preload.coffee'), 'utf8');
 const BACKGROUND_SRC = fs.readFileSync(path.join(EXT, 'src', 'coffee', 'background.coffee'), 'utf8');
 
-const INSPECT_IDS = ['inspectFrame', 'inspectLink', 'inspectElement'];
+// T11：补回上游 inspectPage（contexts:['page']），Chrome 构建的检查菜单为 4 项。
+const INSPECT_IDS = ['inspectPage', 'inspectFrame', 'inspectLink', 'inspectElement'];
 
 function makeMenusMock() {
   const created = [];
@@ -73,7 +74,16 @@ describe('P1-ZO-12 background_preload — 检查菜单随 SW 启动创建', func
     const actionMenuIds = ['enableQuickSwitch', 'network', 'tempRulesManager', 'reportIssue', 'reload', 'options'];
     const ids = m.created.map((s) => s.id);
     for (const id of actionMenuIds) expect(ids).to.include(id);
+    // T11（ZO 8.3）：重载菜单标题键拼写修复 popup_Reload → popup_reload。
+    expect(byId.reload.title).to.equal('msg:popup_reload');
+    expect(m.created.some((s) => /popup_Reload/.test(s.title))).to.equal(false);
 
+    expect(byId.inspectPage).to.deep.equal({
+      id: 'inspectPage',
+      title: 'msg:contextMenu_inspectPage',
+      contexts: ['page'],
+      documentUrlPatterns: ['http://*/*', 'https://*/*', 'ftp://*/*'],
+    });
     expect(byId.inspectFrame).to.deep.equal({
       id: 'inspectFrame',
       title: 'msg:contextMenu_inspectFrame',
@@ -95,7 +105,7 @@ describe('P1-ZO-12 background_preload — 检查菜单随 SW 启动创建', func
 
     // inspect ids 全部在动作菜单之后、连续创建，且每个 id 只出现一次
     const firstAction = ids.indexOf('enableQuickSwitch');
-    const firstInspect = ids.indexOf('inspectFrame');
+    const firstInspect = ids.indexOf('inspectPage');
     expect(firstInspect).to.be.greaterThan(firstAction);
     expect(ids.slice(firstInspect)).to.deep.equal(INSPECT_IDS);
     expect(new Set(ids).size).to.equal(ids.length);
@@ -110,7 +120,7 @@ describe('P1-ZO-12 background_preload — 检查菜单随 SW 启动创建', func
     expect(control.shown()).to.equal(true);
 
     const before = m.created.length;
-    const specs = m.created.slice(before - 3);
+    const specs = m.created.slice(before - 4);
     expect(specs.map((s) => s.id)).to.deep.equal(INSPECT_IDS);
 
     control.setVisible(true); // 已显示：不重复 create（避免 duplicate id）
@@ -124,7 +134,7 @@ describe('P1-ZO-12 background_preload — 检查菜单随 SW 启动创建', func
 
     control.setVisible(true);
     expect(control.shown()).to.equal(true);
-    expect(m.created.length).to.equal(before + 3);
+    expect(m.created.length).to.equal(before + 4);
     expect(m.created.slice(before).map((s) => s.id)).to.deep.equal(INSPECT_IDS);
   });
 });
@@ -177,7 +187,7 @@ describe('P1-ZO-12 Inspect.enable/disable — 与控制面协作 + 旧路径修�
     expect(inspect._enabled).to.equal(false);
   });
 
-  it('无控制面（旧路径）：enable 创建 3 个菜单；disable 真正移除 3 个（for own bug 回归）', function () {
+  it('无控制面（旧路径）：enable 创建 4 个菜单；disable 真正移除 4 个（for own bug 回归）', function () {
     const m = makeMenusMock();
     globalThis.chrome = m.chrome;
     delete globalThis.zeroInspectMenuControl;
@@ -187,8 +197,9 @@ describe('P1-ZO-12 Inspect.enable/disable — 与控制面协作 + 旧路径修�
     inspect.enable();
     const made = m.created.slice(before);
     expect(made.map((s) => s.id)).to.deep.equal(INSPECT_IDS);
+    expect(made.find((s) => s.id === 'inspectPage').contexts).to.deep.equal(['page']);
     inspect.enable(); // 已启用：不重复 create
-    expect(m.created.length).to.equal(before + 3);
+    expect(m.created.length).to.equal(before + 4);
 
     inspect.disable();
     expect(m.removed).to.deep.equal(INSPECT_IDS);
@@ -207,8 +218,9 @@ describe('P1-ZO-12 Inspect.enable/disable — 与控制面协作 + 旧路径修�
     inspect.inspect({ menuItemId: 'inspectFrame', frameUrl: 'https://f/' }, { id: 1 });
     inspect.inspect({ menuItemId: 'inspectLink', linkUrl: 'https://l/' }, { id: 1 });
     inspect.inspect({ menuItemId: 'inspectElement', srcUrl: 'https://s/' }, { id: 2 });
+    inspect.inspect({ menuItemId: 'inspectPage' }, { id: 4, url: 'https://page.example/' });
     inspect.inspect({ menuItemId: 'other', frameUrl: 'https://x/' }, { id: 3 });
-    expect(seen).to.deep.equal([['https://f/', 1], ['https://l/', 1], ['https://s/', 2]]);
+    expect(seen).to.deep.equal([['https://f/', 1], ['https://l/', 1], ['https://s/', 2], ['https://page.example/', 4]]);
   });
 });
 
@@ -218,8 +230,8 @@ describe('P1-GEO-10 manifest-chrome.json — iframe 注入配置', function () {
   it('content_scripts geospoof-content.js：all_frames:true + match_about_blank:true + document_start', function () {
     const cs = manifest.content_scripts;
     expect(cs).to.be.an('array').with.length(1);
-    // P3-GEO-09：时区→语言静态表须先于内容脚本在同一隔离世界加载。
-    expect(cs[0].js).to.deep.equal(['geospoof-locale-map.js', 'geospoof-content.js']);
+    // P3-GEO-09 + T11：时区→语言静态表、站点组/list 令牌模块须先于内容脚本在同一隔离世界加载。
+    expect(cs[0].js).to.deep.equal(['geospoof-locale-map.js', 'geospoof-tokens.js', 'geospoof-content.js']);
     expect(cs[0].matches).to.deep.equal(['<all_urls>']);
     expect(cs[0].run_at).to.equal('document_start');
     expect(cs[0].all_frames).to.equal(true);
@@ -232,6 +244,7 @@ describe('P1-GEO-10 manifest-chrome.json — iframe 注入配置', function () {
     expect(manifest.permissions).to.have.members([
       'proxy', 'tabs', 'alarms', 'storage', 'unlimitedStorage', 'webRequest',
       'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest', 'debugger',
+      'privacy',
     ]);
     expect(manifest.optional_permissions).to.deep.equal(['webNavigation', 'idle']);
     // P1 既有权限必须全部保留。
@@ -275,7 +288,7 @@ describe('P1-GEO-10 / P1-X01 background 消息契约（编译后结构检查）'
   it('geoSpoofInjected 分支：经协调器 markInjected(tabId,{label,siteLocationId})，noReply 时不 respond', function () {
     expect(compiled).to.include("request.method === 'geoSpoofInjected'");
     const i = compiled.indexOf("request.method === 'geoSpoofInjected'");
-    const chunk = compiled.slice(i, i + 700);
+    const chunk = compiled.slice(i, i + 1550);
     expect(chunk).to.include('sender.tab');
     expect(chunk).to.include('indicator.markInjected(tabId');
     expect(chunk).to.include('label: request.label');

@@ -5,6 +5,8 @@ Storage = require './storage'
 OmegaPac = require 'omega-pac'
 SiteProxy = OmegaPac.SiteProxy
 jsondiffpatch = require 'jsondiffpatch'
+# 纯函数模块：Auto-Switch 规则集文本解析 / 导出（ui/rule-import.js，UMD）。
+RuleImport = require '../../../ui/rule-import.js'
 
 
 generateSHA256 = (text) ->
@@ -80,11 +82,12 @@ GENERAL_OPTION_KEYS = ['-enableQuickSwitch', '-refreshOnProfileChange',
   '-startupProfileName', '-quickSwitchProfiles', '-revertProxyChanges',
   '-confirmDeletion', '-showInspectMenu', '-addConditionsToBottom',
   '-showResultProfileOnActionBadgeText', '-showExternalProfile',
-  '-downloadInterval', '-customCss', '-monitorWebRequests']
+  '-downloadInterval', '-customCss', '-monitorWebRequests',
+  '-uiLanguage', '-exportLegacyRuleList']
 BOOLEAN_OPTION_KEYS = ['-enableQuickSwitch', '-refreshOnProfileChange',
   '-revertProxyChanges', '-confirmDeletion', '-showInspectMenu',
   '-addConditionsToBottom', '-showResultProfileOnActionBadgeText',
-  '-showExternalProfile', '-monitorWebRequests']
+  '-showExternalProfile', '-monitorWebRequests', '-exportLegacyRuleList']
 # exportAll 在缺失时补上的默认值（与 default_options.coffee 对齐）。
 GENERAL_OPTION_DEFAULTS =
   '-enableQuickSwitch': false
@@ -100,14 +103,34 @@ GENERAL_OPTION_DEFAULTS =
   '-downloadInterval': 1440
   '-customCss': ''
   '-monitorWebRequests': true
+  '-uiLanguage': ''
+  '-exportLegacyRuleList': false
 
-makeCodedError = (code, message) ->
+makeCodedError = (code, message, args) ->
   err = new Error(message)
   err.code = code
   # P3-GEO-06：background 的 encodeError 只透传 name/message，把结构化错误码同步为
   # name，UI 才能在真实消息通道上按 err.name 识别 8 个错误码。
   err.name = code
+  err.args = args if args?
   err
+
+# A single leading underscore hides a custom profile from popup pickers.
+# Double underscore remains reserved for internal/imported data and is rejected
+# by addProfile / renameProfile before this helper is called.
+applyHiddenProfileFlag = (profile) ->
+  return profile unless profile? and typeof profile.name == 'string'
+  if profile.name.charAt(0) == '_'
+    profile.hidden = true
+  else
+    delete profile.hidden
+  profile
+
+# Rule notes are single-line annotations kept with a SwitchProfile rule and
+# emitted as `@note ...` by the Switchy composer.
+normalizeRuleNote = (note) ->
+  return '' unless note? and typeof note == 'string'
+  note.replace(/[\r\n]+/g, ' ').trim()
 
 geoPatternFail = (message, code = 'INVALID_PATTERN') ->
   {ok: false, code: code, message: message}
@@ -888,7 +911,17 @@ class Options
   # Return all options.
   # @returns {?OmegaOptions} The options.
   ###
-  getAll: -> @_options
+  # Returns the live options object. Profiles whose name starts with a single
+  # underscore are marked `hidden: true` so popup pickers can skip them while
+  # the profiles themselves remain fully usable.
+  getAll: ->
+    for own key, profile of @_options when key.charAt(0) == '+'
+      continue unless profile? and typeof profile.name == 'string'
+      if profile.name.charAt(0) == '_'
+        profile.hidden = true
+      else if profile.hidden? and not OmegaPac.Profiles.builtinProfiles[key]
+        delete profile.hidden
+    @_options
 
   ###*
   # Get profile by name.
@@ -1404,12 +1437,16 @@ class Options
     toName = String(toName ? '').trim()
     if not toName.length
       return Promise.reject new Error('New profile name cannot be empty!')
+    if /^__/.test(toName)
+      return Promise.reject makeCodedError('PROFILE_NAME_RESERVED',
+        "以两个下划线开头的名称保留给系统使用：#{toName}")
     if toName == fromName
       return Promise.resolve(@_options)
     if OmegaPac.Profiles.byName(toName, @_options)
       return Promise.reject new Error("Target name #{toName} already taken!")
 
     profile.name = toName
+    applyHiddenProfileFlag(profile)
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
 
@@ -1514,6 +1551,26 @@ class Options
     return null
 
   ###*
+  # Remove every temporary rule at once. Only the in-memory temp profile is
+  # touched; saved profiles, site rules and storage are left unchanged.
+  # Re-applies the current profile so the effective PAC drops the temp rules.
+  # @returns {Promise.<{removed: Array.<String>, count: Number}>} Cleared domains.
+  ###
+  clearTempRules: ->
+    @log.method('Options#clearTempRules', this, arguments)
+    removed = []
+    for own domain, rule of @_tempProfileRules
+      removed.push domain
+    hadTemp = @_tempProfile?
+    @_tempProfile = null
+    @_tempProfileActive = false
+    @_tempProfileRules = {}
+    @_tempProfileRulesByProfile = {}
+    result = {removed: removed, count: removed.length}
+    return Promise.resolve(result) unless hadTemp and @_currentProfileName
+    @applyProfile(@_currentProfileName).then -> result
+
+  ###*
   # Return the site proxy whitelist rules.
   # @returns {Array.<{}>} A shallow copy of siteProxyRules, or [] if absent.
   ###
@@ -1547,6 +1604,7 @@ class Options
         proxyForHttps: null
         proxyForFtp: null
         auth: null
+        proxyDNS: null
         defaultProfileName: null
         bypass: []
       copyEndpoint = (endpoint) ->
@@ -1574,6 +1632,8 @@ class Options
                 username: profile.auth[prop].username ? ''
                 password: profile.auth[prop].password ? ''
           entry.auth = auth if Object.keys(auth).length > 0
+        # 远端 DNS 解析开关：未写入时沿用消费者默认（isnt false → 开启）。
+        entry.proxyDNS = profile.proxyDNS isnt false
         entry.bypass = for condition in (profile.bypassList ? [])
           condition.pattern
       else if profile.profileType in ['SwitchProfile', 'VirtualProfile']
@@ -1652,6 +1712,11 @@ class Options
       scopeMode: scopeMode
       scopeList: scopeList
       siteLocations: sites
+    # P2-GEO-01 后继：顶层 IANA 时区（真实时区含 DST），仅已写入且合法时回显；
+    # 旧数据保持原 8 字段结构，固定偏移 tzOffset 仍作回退。
+    if hasStored and typeof cfg.timezone == 'string' and cfg.timezone.trim()
+      topTz = resolveIanaTimezone(cfg.timezone)
+      result.timezone = topTz.timezone if topTz.ok
     # 旧数据没有 revision / favorites：视为 0 / []；从未保存过时保持原 8 字段结构。
     if hasStored
       result.revision = num(cfg.revision, 0)
@@ -1723,6 +1788,19 @@ class Options
     if cfg.revision? and isFinite(Number(cfg.revision)) and incomingRevision < prevRevision
       return Promise.reject(makeCodedError('STALE_REVISION',
         '位置伪装配置已被其他页面更新，请刷新后重试'))
+    # 顶层 IANA 时区：null / 空串清除；其余必须是 Intl 可解析的真实 IANA id。
+    # 非法值映射为 INVALID_TIMEZONE（底层解析器仍保留 TIMEZONE_UNAVAILABLE 给每站点位置）。
+    timezone = prev.timezone
+    if Object::hasOwnProperty.call(cfg, 'timezone')
+      rawTz = cfg.timezone
+      if not rawTz? or (typeof rawTz == 'string' and not rawTz.trim())
+        timezone = undefined
+      else
+        topTz = resolveIanaTimezone(rawTz)
+        unless topTz.ok
+          return Promise.reject(makeCodedError('INVALID_TIMEZONE',
+            '无效的 IANA 时区：' + String(rawTz)))
+        timezone = topTz.timezone
     num = (v, d) -> if v? then Number(v) else d
     lat = num(cfg.lat, prev.lat)
     lng = num(cfg.lng, prev.lng)
@@ -1738,6 +1816,17 @@ class Options
     accuracySetting = prev.accuracySetting ? {mode: 'auto'}
     if cfg.accuracySetting?
       rawAs = cfg.accuracySetting
+      # 宽容输入别名：'auto' / 数值米；规范输出始终与 ui/geospoof-precision.js 一致的对象。
+      if typeof rawAs == 'number'
+        rawAs = {mode: 'fixed', meters: rawAs}
+      else if typeof rawAs == 'string'
+        asText = rawAs.trim().toLowerCase()
+        rawAs = if asText == '' or asText == 'auto'
+          {mode: 'auto'}
+        else if /^\d+(\.\d+)?$/.test(asText)
+          {mode: 'fixed', meters: Number(asText)}
+        else
+          {mode: 'auto'}
       accuracySetting = {mode: 'auto'}
       if rawAs and typeof rawAs == 'object'
         if rawAs.mode is 'fixed'
@@ -1764,13 +1853,32 @@ class Options
     if cfg.locationPrecision?
       rawLp = cfg.locationPrecision
       locationPrecision = {mode: 'exact'}
+      # 宽容输入别名：off/exact、'2km'/'500m' 或数值米；规范输出仍是
+      # {mode:'approximate', radiusMeters}，与 ui/geospoof-precision.js 对齐。
+      if typeof rawLp == 'number'
+        rawLp = {mode: 'approximate', radiusMeters: rawLp}
+      else if typeof rawLp == 'string'
+        lpText = rawLp.trim().toLowerCase()
+        if lpText == '' or lpText == 'off' or lpText == 'exact' or lpText == 'none'
+          rawLp = {mode: 'exact'}
+        else
+          lpm = /^(\d+(?:\.\d+)?)\s*(m|km)$/.exec(lpText)
+          rawLp = if lpm
+            meters = Number(lpm[1]) * (if lpm[2] == 'km' then 1000 else 1)
+            {mode: 'approximate', radiusMeters: meters}
+          else
+            {mode: 'exact'}
       if rawLp and typeof rawLp == 'object' and rawLp.mode is 'approximate'
         lr = Number(if rawLp.radiusMeters? then rawLp.radiusMeters else rawLp.radius)
         lr = 1000 unless isFinite(lr)
         locationPrecision = {mode: 'approximate', radiusMeters: Math.min(50000, Math.max(50, Math.round(lr)))}
     precisionCadence = prev.precisionCadence ? 'never'
     if cfg.precisionCadence?
-      pc = String(cfg.precisionCadence)
+      pc = String(cfg.precisionCadence).trim().toLowerCase()
+      # UI 文案别名；规范值仍是 ui/geospoof-precision.js 的 never/session/hour/day。
+      pc = 'session' if pc == 'browser'
+      pc = 'hour' if pc == 'hourly'
+      pc = 'day' if pc == 'daily'
       precisionCadence = if pc in ['never', 'session', 'hour', 'day'] then pc else 'never'
     scopeMode = if cfg.scopeMode? then String(cfg.scopeMode) else prev.scopeMode
     return Promise.reject(makeCodedError('INVALID_PATTERN', '作用范围只能是 all / allowlist / denylist')) unless scopeMode in ['all', 'allowlist', 'denylist']
@@ -1886,6 +1994,8 @@ class Options
       siteLocations: siteLocations
       favorites: favorites
       revision: Math.max(Date.now(), prevRevision + 1, incomingRevision + 1)
+    # 顶层 IANA 时区仅在实际写入或已有值时输出，旧数据不凭空新增字段。
+    value.timezone = timezone if timezone?
     # P2-GEO-01：引擎级时区与帮助条偏好。未传时保留旧值，且不为旧数据凭空加字段。
     if cfg.debuggerModeEnabled? or prev.debuggerModeEnabled?
       value.debuggerModeEnabled = if cfg.debuggerModeEnabled? then cfg.debuggerModeEnabled is true else prev.debuggerModeEnabled is true
@@ -2106,7 +2216,7 @@ class Options
     locale = if typeof cfg.locale == 'string' then cfg.locale.trim() else ''
     unless locale == ''
       unless /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(locale)
-        return Promise.reject(new Error('语言标签格式不正确，例如 zh-CN、en-US'))
+        return Promise.reject makeCodedError('INVALID_LANGUAGE', '语言标签格式不正确，例如 zh-CN、en-US')
     # P3-GEO-09：localeMode 三态 —— off（不改写）/ match（按伪时区推断）/ custom（手填标签）。
     # 旧调用只传 localeEnabled 时保持原语义：true → custom，其余 → off。
     if cfg.localeMode?
@@ -2151,6 +2261,13 @@ class Options
       customCss: if typeof @_options['-customCss'] == 'string' then @_options['-customCss'] else ''
       # P3-X01：界面语言（空串 = 跟随浏览器；非空为 13 个受支持语言之一）。
       uiLanguage: if typeof @_options['-uiLanguage'] == 'string' then @_options['-uiLanguage'] else ''
+      # 数据层缺口补齐：通用设置面板与导入/导出需要的其余 '-' 选项。
+      downloadInterval: @_options['-downloadInterval'] ? 1440
+      enableQuickSwitch: @_options['-enableQuickSwitch'] is true
+      showInspectMenu: @_options['-showInspectMenu'] != false
+      addConditionsToBottom: @_options['-addConditionsToBottom'] is true
+      exportLegacyRuleList: @_options['-exportLegacyRuleList'] is true
+      monitorWebRequests: @_options['-monitorWebRequests'] != false
     }
 
   ###*
@@ -2195,6 +2312,21 @@ class Options
     if Object::hasOwnProperty.call(cfg, 'customCss')
       css = cfg.customCss
       value['-customCss'] = if typeof css == 'string' then css else if css? then String(css) else ''
+    if Object::hasOwnProperty.call(cfg, 'downloadInterval') and cfg.downloadInterval != undefined
+      rawInterval = cfg.downloadInterval
+      interval = if typeof rawInterval == 'number'
+        rawInterval
+      else if typeof rawInterval == 'string' and rawInterval.trim().length > 0
+        Number(rawInterval.trim())
+      else
+        NaN
+      unless isFinite(interval) and Math.floor(interval) == interval and interval >= 0 and interval <= 10080
+        return Promise.reject makeCodedError('INVALID_DOWNLOAD_INTERVAL',
+          '定时更新间隔需为 0 ~ 10080 之间的整数（分钟）')
+      value['-downloadInterval'] = interval
+    for boolKey in ['enableQuickSwitch', 'showInspectMenu', 'addConditionsToBottom', 'exportLegacyRuleList', 'monitorWebRequests']
+      if Object::hasOwnProperty.call(cfg, boolKey) and cfg[boolKey] != undefined
+        value['-' + boolKey] = !!cfg[boolKey]
     # P3-X01：界面语言 —— 空串跟随浏览器；其余归一为 13 个受支持语言之一，未知值拒绝。
     if Object::hasOwnProperty.call(cfg, 'uiLanguage')
       rawLang = if typeof cfg.uiLanguage == 'string' then cfg.uiLanguage.trim() else ''
@@ -2349,7 +2481,7 @@ class Options
     imported.name = name
     imported.profileType = type
     delete imported.pacScript if type == 'RuleListProfile'
-    imported = OmegaPac.Profiles.create(imported)
+    imported = applyHiddenProfileFlag(OmegaPac.Profiles.create(imported))
     OmegaPac.Profiles.updateRevision(imported)
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(name)] = imported
@@ -2450,6 +2582,26 @@ class Options
         else
           report.settings.skipped++
           report.skipped.push {kind: 'setting', name: '-customCss', reason: '应为字符串'}
+      if Object::hasOwnProperty.call(parsed, '-uiLanguage')
+        rawLang = if typeof parsed['-uiLanguage'] == 'string' then parsed['-uiLanguage'].trim() else ''
+        langKey = rawLang.toLowerCase().replace(/-/g, '_')
+        canonicalLang = ''
+        if langKey == ''
+          canonicalLang = ''
+        else if /^zh($|_)/.test(langKey)
+          canonicalLang = if /(^|_)(hant|tw|hk|mo)($|_)/.test(langKey) then 'zh_TW' else 'zh_CN'
+        else if /^pt($|_)/.test(langKey)
+          canonicalLang = 'pt_BR'
+        else if langKey in ['de', 'en', 'es', 'fr', 'id', 'ja', 'nl', 'ru', 'sv', 'vi']
+          canonicalLang = langKey
+        else
+          canonicalLang = null
+        if canonicalLang == null
+          report.settings.skipped++
+          report.skipped.push {kind: 'setting', name: '-uiLanguage', reason: '不支持的界面语言'}
+        else
+          settings['-uiLanguage'] = canonicalLang
+          report.settings.applied++
       for flagKey in ['siteProxyEnabled', 'siteProxySubresourceEnabled']
         continue unless Object::hasOwnProperty.call(parsed, flagKey)
         if typeof parsed[flagKey] == 'boolean'
@@ -2792,6 +2944,7 @@ class Options
     pattern: if condition.pattern? then String(condition.pattern) else ''
     text: OmegaPac.Conditions.str(condition)
     profileName: rule.profileName
+    note: if typeof rule.note == 'string' then rule.note else ''
 
   ###*
   # Append a rule to a SwitchProfile.
@@ -2799,10 +2952,11 @@ class Options
   # @param {String} conditionType e.g. HostWildcardCondition.
   # @param {String} pattern The match pattern (may be empty for True/False).
   # @param {String} targetName The result profile name.
+  # @param {?String} note Optional single-line @note annotation.
   # @returns {Promise.<{index: Number, conditionType: String, pattern: String,
-  #   text: String, profileName: String}>}
+  #   text: String, profileName: String, note: String}>}
   ###
-  addSwitchRule: (profileName, conditionType, pattern, targetName) ->
+  addSwitchRule: (profileName, conditionType, pattern, targetName, note) ->
     @log.method('Options#addSwitchRule', this, arguments)
     profile = OmegaPac.Profiles.byName(profileName, @_options)
     return Promise.reject new ProfileNotExistError(profileName) unless profile
@@ -2813,9 +2967,12 @@ class Options
     unless OmegaPac.Profiles.byName(targetName, @_options)
       return Promise.reject new ProfileNotExistError(targetName)
 
-    profile.rules.push
+    rule =
       condition: built.condition
       profileName: targetName
+    cleanNote = normalizeRuleNote(note)
+    rule.note = cleanNote if cleanNote.length > 0
+    profile.rules.push rule
     OmegaPac.Profiles.updateRevision(profile)
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
@@ -2825,14 +2982,14 @@ class Options
   ###*
   # Edit an existing rule of a SwitchProfile in place.
   # Accepts either an object of fields or positional arguments:
-  #   updateSwitchRule(name, index, {conditionType, pattern, targetName})
-  #   updateSwitchRule(name, index, conditionType, pattern, targetName)
+  #   updateSwitchRule(name, index, {conditionType, pattern, targetName, note})
+  #   updateSwitchRule(name, index, conditionType, pattern, targetName, note)
   # Omitted fields keep their current value; an empty conditionType/pattern
-  # only updates the target.
+  # only updates the target. `note: ''` / null clears the annotation.
   # @returns {Promise.<{index: Number, conditionType: String, pattern: String,
-  #   text: String, profileName: String}>}
+  #   text: String, profileName: String, note: String}>}
   ###
-  updateSwitchRule: (profileName, index, conditionTypeOrFields, pattern, targetName) ->
+  updateSwitchRule: (profileName, index, conditionTypeOrFields, pattern, targetName, note) ->
     @log.method('Options#updateSwitchRule', this, arguments)
     profile = OmegaPac.Profiles.byName(profileName, @_options)
     return Promise.reject new ProfileNotExistError(profileName) unless profile
@@ -2852,12 +3009,16 @@ class Options
       newTarget = if hasOwn(fields, 'targetName') then fields.targetName else fields.profileName
       hasCondition = hasOwn(fields, 'conditionType') or hasOwn(fields, 'pattern')
       hasTarget = hasOwn(fields, 'targetName') or hasOwn(fields, 'profileName')
+      hasNote = hasOwn(fields, 'note')
+      newNote = fields.note
     else
       newType = conditionTypeOrFields
       newPattern = pattern
       newTarget = targetName
       hasCondition = newType? or newPattern?
       hasTarget = newTarget?
+      hasNote = note?
+      newNote = note
 
     if hasCondition
       current = rule.condition ? {}
@@ -2884,11 +3045,49 @@ class Options
     # 全部校验通过后才落改动，失败时原规则保持不变。
     rule.condition = newCondition if newCondition?
     rule.profileName = newTarget if hasTarget
+    if hasNote
+      cleanNote = normalizeRuleNote(newNote)
+      if cleanNote.length > 0
+        rule.note = cleanNote
+      else
+        delete rule.note
 
     OmegaPac.Profiles.updateRevision(profile)
     changes = {}
     changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
     @_setOptions(changes).then => @_switchRuleResult(index, rule)
+
+  ###*
+  # Move one rule inside a SwitchProfile (rule list reordering).
+  # toIndex is clamped to [0, rules.length - 1]; moving onto the same index is
+  # a pure no-op (no revision bump, no write).
+  # @param {String} profileName SwitchProfile name.
+  # @param {Number} fromIndex Existing rule index.
+  # @param {Number} toIndex Destination index (clamped).
+  # @returns {Promise.<{rules: Array, fromIndex: Number, toIndex: Number, moved: Boolean}>}
+  ###
+  moveSwitchRule: (profileName, fromIndex, toIndex) ->
+    @log.method('Options#moveSwitchRule', this, arguments)
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    return Promise.reject new ProfileNotExistError(profileName) unless profile
+    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+      return Promise.reject new Error("不是 SwitchProfile：#{profileName}")
+    from = Number(fromIndex)
+    unless isFinite(from) and Math.floor(from) == from and from >= 0 and from < profile.rules.length
+      return Promise.reject new Error('规则不存在：#' + fromIndex)
+    unless toIndex? and isFinite(Number(toIndex))
+      return Promise.reject new Error('目标位置无效：' + toIndex)
+    to = Math.floor(Number(toIndex))
+    to = Math.max(0, Math.min(profile.rules.length - 1, to))
+    if to == from
+      return Promise.resolve({rules: profile.rules.slice(), fromIndex: from, toIndex: to, moved: false})
+    movedRule = profile.rules.splice(from, 1)[0]
+    profile.rules.splice(to, 0, movedRule)
+    OmegaPac.Profiles.updateRevision(profile)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
+    @_setOptions(changes).then ->
+      {rules: profile.rules.slice(), fromIndex: from, toIndex: to, moved: true}
 
   ###*
   # Remove one rule (by index) from a SwitchProfile.
@@ -2944,13 +3143,16 @@ class Options
       return Promise.reject new Error('无效的代理配置')
     if typeof profile.name != 'string' or not profile.name.trim().length
       return Promise.reject new Error('代理名称不能为空')
+    if /^__/.test(profile.name)
+      return Promise.reject makeCodedError('PROFILE_NAME_RESERVED',
+        "以两个下划线开头的名称保留给系统使用：#{profile.name}")
     if profile.profileType not in IMPORTABLE_PROFILE_TYPES
       return Promise.reject new Error('不支持的代理类型：' + profile.profileType)
     if OmegaPac.Profiles.byName(profile.name, @_options)
       return Promise.reject(
         new Error("Target name #{profile.name} already taken!"))
     else
-      profile = OmegaPac.Profiles.create(profile)
+      profile = applyHiddenProfileFlag(OmegaPac.Profiles.create(profile))
       changes = {}
       changes[OmegaPac.Profiles.nameAsKey(profile)] = profile
       @_setOptions(changes)
@@ -2976,6 +3178,8 @@ class Options
   #     {username, password}|null}. Protocol aliases http/https/ftp are
   #     accepted, as is a top-level {username, password} shorthand for
   #     fallbackProxy. null removes all auth; key omitted keeps existing.
+  #   - proxyDNS: boolean (false disables remote DNS for SOCKS in listener modes;
+  #     undefined keeps the existing value).
   #   - color: '#rrggbb'.
   # @returns {Promise<{}>} The updated profile.
   ###
@@ -3031,6 +3235,12 @@ class Options
         {conditionType: 'BypassCondition', pattern: String(pattern)}
 
     hasOwn = (obj, key) -> Object::hasOwnProperty.call(obj, key)
+    # proxyDNS: only written when explicitly provided; undefined keeps the old
+    # value, false must be preserved (Firefox/listener consumers check `isnt false`).
+    if hasExtra and hasOwn(extra, 'proxyDNS') and extra.proxyDNS != undefined
+      unless typeof extra.proxyDNS == 'boolean'
+        return Promise.reject new Error('proxyDNS 应为布尔值')
+      updated['proxyDNS'] = extra.proxyDNS
     if hasExtra and hasOwn(extra, 'auth')
       auth = extra.auth
       if not auth?
@@ -3318,6 +3528,9 @@ class Options
     if typeof name != 'string' or not name.trim().length
       return Promise.reject new Error('代理名称不能为空')
     name = name.trim()
+    if /^__/.test(name)
+      return Promise.reject makeCodedError('PROFILE_NAME_RESERVED',
+        "以两个下划线开头的名称保留给系统使用：#{name}")
     imported = JSON.parse(JSON.stringify(data))
     for field in EXPORT_INTERNAL_KEYS
       delete imported[field]
@@ -3347,27 +3560,270 @@ class Options
   # SwitchProfile/VirtualProfile: composed by OmegaPac.RuleList.Switchy.
   # RuleListProfile: its stored ruleList text.
   # @param {String} profileName The profile name.
-  # @param {?{withResult: Boolean, useExclusive: Boolean}} opts Compose options.
+  # @param {?{withResult: Boolean, useExclusive: Boolean, legacy: Boolean,
+  #   date: Boolean|String, withMeta: Boolean}} opts Compose options.
+  #   legacy: export Proxy Switchy! (.ssrl) format instead of Omega format.
+  #   date: pass false to omit the "; Date:" comment (deterministic output).
+  #   withMeta: (legacy only) resolve {text, skipped} instead of a string.
   # @returns {Promise<String>} The rule list text.
   ###
   exportRuleList: (profileName, opts) ->
     @log.method('Options#exportRuleList', this, arguments)
+    opts = {} unless opts and typeof opts == 'object'
     profile = OmegaPac.Profiles.byName(profileName, @_options)
     return Promise.reject new ProfileNotExistError(profileName) unless profile
     switch profile.profileType
       when 'SwitchProfile', 'VirtualProfile'
         try
-          text = OmegaPac.RuleList['Switchy'].compose({
-            rules: profile.rules ? []
-            defaultProfileName: profile.defaultProfileName
-          }, opts ? {})
-          Promise.resolve(text)
+          if opts.legacy
+            legacy = OmegaPac.RuleList['Switchy'].composeLegacy({
+              rules: profile.rules ? []
+              defaultProfileName: profile.defaultProfileName
+            }, opts)
+            if opts.withMeta
+              Promise.resolve(legacy)
+            else
+              Promise.resolve(legacy.text)
+          else
+            text = OmegaPac.RuleList['Switchy'].compose({
+              rules: profile.rules ? []
+              defaultProfileName: profile.defaultProfileName
+            }, opts)
+            if opts.withResult
+              eol = '\r\n'
+              info = '; Require: ZeroOmega >= 3.5.3' + eol
+              if opts.date != false
+                dateText = if typeof opts.date == 'string' then opts.date else new Date().toISOString()
+                info += '; Date: ' + dateText + eol
+              info += '; Usage: https://github.com/FelisCatus/SwitchyOmega/wiki/RuleListUsage' + eol
+              text = text.replace(/^(\[SwitchyOmega Conditions\]\r?\n)/, (match) -> match + info)
+            Promise.resolve(text)
         catch e
           Promise.reject(e)
       when 'RuleListProfile'
         Promise.resolve(String(profile.ruleList ? ''))
       else
         Promise.reject new Error('该代理类型不支持导出规则列表：' + profile.profileType)
+
+  ###*
+  # 把规则文本导入到 SwitchProfile（「自动切换规则集」导入）。
+  # 支持三种文本格式（见 ui/rule-import.js 头部说明）：
+  #   switchy    Switchy 行格式（*.example.com / host* / 条件类型前缀 / +目标列）
+  #   autoproxy  AutoProxy（||domain^、|url|、@@ 例外、$ 选项忽略）
+  #   omega      Omega JSON 规则数组
+  # 校验：profile 必须存在且为 SwitchProfile；每条规则的目标代理必须存在
+  # （显式目标列 > opts.defaultTarget > profile.defaultProfileName）。
+  # 整批原子写入：严格模式（默认，strict != false）下任一非法行整批拒绝且不改
+  # 任何状态；skip 模式（strict: false 或 onInvalid: 'skip'）跳过非法行并返回。
+  # @param {String} profileName SwitchProfile 名称。
+  # @param {{text: String, format?: String, mode?: String, strict?: Boolean,
+  #   onInvalid?: String, defaultTarget?: String, limits?: {}}} opts
+  #   mode: 'merge'（追加并跳过已有重复）或 'replace'（默认，整体替换规则）。
+  # @returns {Promise<{added: Number, skipped: Number, duplicates: Number,
+  #   errors: Array.<{line: Number, reason: String, code: String,
+  #   message: String, source?: String}>}>}
+  #   成功时额外带 mode / format / profileName / revision。
+  #   错误为带 code/name/args 的 Error；严格模式拒绝时带 line/reason/errors。
+  ###
+  importSwitchRules: (profileName, opts = {}) ->
+    @log.method('Options#importSwitchRules', this, arguments)
+    try
+      @_importSwitchRulesImpl(profileName, opts)
+    catch e
+      Promise.reject(e)
+
+  _importSwitchRulesImpl: (profileName, opts = {}) ->
+    opts = {text: opts} if typeof opts == 'string'
+    opts ?= {}
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    unless profile
+      throw makeCodedError('UNKNOWN_PROFILE',
+        "Profile #{profileName} does not exist!", [profileName])
+    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+      throw makeCodedError('NOT_SWITCH_PROFILE',
+        "不是 SwitchProfile：#{profileName}", [profileName])
+
+    mode = if opts.mode? then String(opts.mode) else 'replace'
+    unless mode in ['merge', 'replace']
+      throw makeCodedError('INVALID_IMPORT_MODE',
+        "无效的导入模式：#{mode}（应为 merge 或 replace）", [mode])
+    skipInvalid = opts.strict == false or opts.onInvalid == 'skip' or \
+      opts.onError == 'skip'
+
+    hasDefaultTarget = opts.defaultTarget? and String(opts.defaultTarget).trim() != ''
+    defaultTarget = if hasDefaultTarget
+      String(opts.defaultTarget).trim()
+    else
+      String(profile.defaultProfileName ? '')
+    if hasDefaultTarget and not OmegaPac.Profiles.byName(defaultTarget, @_options)
+      throw makeCodedError('RULE_UNKNOWN_TARGET',
+        "目标代理不存在：#{defaultTarget}", [defaultTarget])
+
+    validateTarget = (target) => !!OmegaPac.Profiles.byName(target, @_options)
+    validateRule = (rule) =>
+      built = @_buildSwitchCondition(rule.conditionType, rule.pattern)
+      if built.error then built.error.message else null
+    try
+      parsed = RuleImport.parseRules(opts.text, {
+        format: opts.format ? 'auto'
+        defaultTarget: defaultTarget
+        limits: opts.limits
+        validateTarget: validateTarget
+        validateRule: validateRule
+      })
+    catch e
+      throw e if e instanceof Error and e.code
+      throw makeCodedError('RULE_INVALID_TEXT', String(e?.message ? e))
+
+    errors = parsed.errors.slice()
+    duplicates = parsed.duplicates.slice()
+    accepted = []
+    for normalized in parsed.rules
+      built = @_buildSwitchCondition(normalized.conditionType, normalized.pattern)
+      if built.error
+        errors.push({
+          line: 0, reason: 'invalid_condition', code: 'RULE_INVALID_LINE',
+          message: built.error.message
+        })
+        continue
+      stored =
+        condition: built.condition
+        profileName: normalized.targetName
+      stored.note = normalized.note if normalized.note
+      accepted.push(stored)
+
+    # 严格模式：任一错误整批拒绝，尚未写入任何状态。
+    if errors.length > 0 and not skipInvalid
+      first = errors[0]
+      code = first.code ? 'RULE_INVALID_LINE'
+      if first.reason == 'line_too_long'
+        code = 'RULE_LINE_TOO_LONG'
+      message = "规则导入失败：第 #{first.line} 行 #{first.reason}（#{first.message}）"
+      message += "；共 #{errors.length} 处错误" if errors.length > 1
+      importError = makeCodedError(code, message, [first.line, first.reason])
+      importError.line = first.line
+      importError.reason = first.reason
+      importError.errors = errors
+      throw importError
+
+    # 一整批全非法（skip 模式）时同样拒绝：不能用空结果清空现有规则。
+    if accepted.length == 0
+      noValid = makeCodedError('RULE_NO_VALID_RULES',
+        "规则导入失败：没有可导入的有效规则（共 #{errors.length} 处错误）",
+        [errors.length])
+      noValid.errors = errors
+      throw noValid
+
+    existing = profile.rules
+    if mode == 'merge'
+      existingKeys = {}
+      for storedRule in existing
+        normalizedExisting = RuleImport.normalizeRuleInput(storedRule)
+        if normalizedExisting.rule
+          existingKeys[RuleImport.ruleKey(normalizedExisting.rule)] = true
+      addedRules = []
+      for stored in accepted
+        normalizedNew = RuleImport.normalizeRuleInput(stored)
+        key = RuleImport.ruleKey(normalizedNew.rule)
+        if existingKeys[key]
+          duplicates.push({
+            line: 0
+            conditionType: normalizedNew.rule.conditionType
+            pattern: normalizedNew.rule.pattern
+            targetName: normalizedNew.rule.targetName
+          })
+          continue
+        existingKeys[key] = true
+        addedRules.push(stored)
+      newRules = existing.concat(addedRules)
+    else
+      addedRules = accepted
+      newRules = accepted.slice()
+
+    result =
+      added: addedRules.length
+      skipped: errors.length
+      duplicates: duplicates.length
+      errors: errors
+      mode: mode
+      format: parsed.format
+      profileName: profile.name
+      revision: profile.revision
+
+    # merge 且没有任何新规则：不写存储、不推进 revision、不触发重算。
+    if mode == 'merge' and addedRules.length == 0
+      return Promise.resolve(result)
+
+    # 不可变更新：先构造副本，全部校验通过后才写入，失败时原 profile 不变。
+    updated = {}
+    for own key, value of profile
+      updated[key] = value
+    updated.rules = newRules
+    prevRevision = profile.revision
+    OmegaPac.Profiles.updateRevision(updated)
+    # 同一毫秒内连续导入也要保证 revision 严格递增（缓存键依赖它）。
+    if OmegaPac.Revision.compare(updated.revision, prevRevision) <= 0
+      stamp = Date.now() + 1
+      while OmegaPac.Revision.compare(
+          OmegaPac.Revision.fromTime(stamp), prevRevision) <= 0
+        stamp++
+      updated.revision = OmegaPac.Revision.fromTime(stamp)
+    OmegaPac.Profiles.dropCache(profile)
+    OmegaPac.Profiles.dropCache(updated)
+    changes = {}
+    changes[OmegaPac.Profiles.nameAsKey(profile)] = updated
+    # _setOptions 写入存储；当前/被监视的 profile 变化会走 applyProfile 重算 PAC。
+    @_setOptions(changes).then =>
+      result.revision = updated.revision
+      result
+
+  ###*
+  # 把 SwitchProfile 的当前规则导出为可再次导入的文本。
+  # 仅接受 SwitchProfile（与 importSwitchRules 对称）。
+  # @param {String} profileName SwitchProfile 名称。
+  # @param {{format?: String, defaultTarget?: String}} opts
+  #   format: 'switchy'（默认，全 12 种条件可往返）/ 'autoproxy' /
+  #   'omega'（JSON 规则数组）。AutoProxy 只能导出目标为 defaultTarget
+  #   的规则且部分高级条件不可表达，不可表达的规则计入 skipped/errors。
+  # @returns {Promise<{text: String, format: String, count: Number,
+  #   skipped: Number, errors: Array, profileName: String,
+  #   defaultTarget: String}>}
+  ###
+  exportSwitchRules: (profileName, opts = {}) ->
+    @log.method('Options#exportSwitchRules', this, arguments)
+    try
+      opts = {} unless opts?
+      profile = OmegaPac.Profiles.byName(profileName, @_options)
+      unless profile
+        throw makeCodedError('UNKNOWN_PROFILE',
+          "Profile #{profileName} does not exist!", [profileName])
+      unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+        throw makeCodedError('NOT_SWITCH_PROFILE',
+          "不是 SwitchProfile：#{profileName}", [profileName])
+      defaultTarget = if opts.defaultTarget?
+        String(opts.defaultTarget).trim()
+      else
+        String(profile.defaultProfileName ? '')
+      if opts.defaultTarget? and defaultTarget != '' and \
+          not OmegaPac.Profiles.byName(defaultTarget, @_options)
+        throw makeCodedError('RULE_UNKNOWN_TARGET',
+          "目标代理不存在：#{defaultTarget}", [defaultTarget])
+      exported = RuleImport.exportRules(profile.rules, {
+        format: opts.format ? 'switchy'
+        defaultTarget: defaultTarget
+        limits: opts.limits
+      })
+      Promise.resolve({
+        text: exported.text
+        format: exported.format
+        count: exported.count
+        skipped: exported.skipped
+        errors: exported.errors
+        profileName: profile.name
+        defaultTarget: defaultTarget
+      })
+    catch e
+      Promise.reject(e)
 
   ###*
   # Delete a profile. Built-in profiles cannot be deleted.
@@ -3386,13 +3842,73 @@ class Options
     if @_currentProfileName == name
       return Promise.reject(
         new Error('这是当前正在使用的代理，请先切换到其他代理再删除'))
+    # Any profile that (directly or transitively) depends on this one blocks the
+    # deletion. Startup / quick-switch / temp rules / site rules are not
+    # profile-to-profile references: they are cleaned up below instead.
+    referrers = OmegaPac.Profiles.referencedBySet(name, @_options)
+    names = []
+    for own refKey, refName of referrers
+      continue if refKey == key or refName == name
+      refLabel = if typeof refName == 'string' and refName.length then refName else String(refKey).replace(/^\+/, '')
+      names.push refLabel unless refLabel == name
+    names.sort()
+    if names.length > 0
+      return Promise.reject makeCodedError('PROFILE_REFERENCED',
+        names.join(', '), [name, names])
     rules = @getSiteProxyRules()
     remaining = rules.filter (rule) -> rule.profileName != name
     removedRules = rules.length - remaining.length
     changes = {}
     changes[key] = undefined
     changes['siteProxyRules'] = remaining if removedRules > 0
-    @_setOptions(changes).then -> {removedRules: removedRules}
+
+    # Startup profile: clear when it points to the deleted profile.
+    clearedStartup = false
+    if @_options['-startupProfileName'] == name
+      changes['-startupProfileName'] = ''
+      clearedStartup = true
+
+    # Quick switch list: drop every occurrence of the deleted profile.
+    clearedQuickSwitch = false
+    rawQuick = @_options['-quickSwitchProfiles']
+    if Array.isArray(rawQuick)
+      filteredQuick = (item for item in rawQuick when item != name)
+      if filteredQuick.length != rawQuick.length
+        changes['-quickSwitchProfiles'] = filteredQuick
+        clearedQuickSwitch = true
+
+    # Temp rules: remove rules pointing at the profile and drop their maps.
+    removedTempRules = 0
+    tempChanged = false
+    if @_tempProfile? and Array.isArray(@_tempProfile.rules)
+      keptRules = []
+      for rule in @_tempProfile.rules
+        if rule?.profileName == name
+          removedTempRules++
+        else
+          keptRules.push rule
+      if removedTempRules > 0
+        @_tempProfile.rules = keptRules
+        tempChanged = true
+    if @_tempProfileRulesByProfile? and Object::hasOwnProperty.call(@_tempProfileRulesByProfile, key)
+      delete @_tempProfileRulesByProfile[key]
+      tempChanged = true
+    if @_tempProfileRules?
+      staleDomains = []
+      for own domain, rule of @_tempProfileRules
+        staleDomains.push domain if rule?.profileName == name
+      for domain in staleDomains
+        delete @_tempProfileRules[domain]
+        tempChanged = true
+    OmegaPac.Profiles.updateRevision(@_tempProfile) if tempChanged and @_tempProfile?
+
+    @_setOptions(changes).then ->
+      removed: name
+      removedRules: removedRules
+      removedSiteRules: removedRules
+      removedTempRules: removedTempRules
+      clearedStartup: clearedStartup
+      clearedQuickSwitch: clearedQuickSwitch
 
   ###*
   # Get the matching results of a request

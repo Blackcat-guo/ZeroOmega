@@ -43,7 +43,7 @@ makeChrome = (opts, tabUrl) ->
       Promise.resolve()
       .then -> opts[request.method].apply(opts, args)
       .then (result) -> respond({result})
-      .catch (error) -> respond({error: {message: error.message, name: error.name, code: error.code, ownerId: error.ownerId}})
+      .catch (error) -> respond({error: {message: error.message, name: error.name, code: error.code, ownerId: error.ownerId, line: error.line, reason: error.reason, args: error.args, errors: error.errors}})
   tabs:
     query: (query, respond) -> respond([{url: tabUrl}])
 
@@ -935,7 +935,7 @@ describe 'options P1 UI（代理服务器与规则）', ->
           waitFor((-> doc.getElementById('profile-import-msg').textContent.indexOf('格式错误') >= 0), '单 profile 格式错误提示缺失')
           dom.window.close()
 
-    it 'P1-ZO-17 关于页 GPL-3.0/上游/能力边界 5 条/已知限制 15 条/导航 8 项；输入框可一键清除', ->
+    it 'P1-ZO-17 关于页 GPL-3.0/上游/能力边界 6 条/已知限制 17 条/导航 8 项；输入框可一键清除', ->
       opts = makeOptions()
       dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
       doc = dom.window.document
@@ -947,8 +947,8 @@ describe 'options P1 UI（代理服务器与规则）', ->
         expect(aboutText).to.contain 'GPL-3.0'
         expect(aboutText).to.contain 'GeoSpoof'
         expect(aboutText).to.contain 'github.com/zero-peak/ZeroOmega'
-        expect(doc.querySelectorAll('#about-boundaries li').length).to.equal 5
-        expect(doc.querySelectorAll('#about-limitations li').length).to.equal 15
+        expect(doc.querySelectorAll('#about-boundaries li').length).to.equal 6
+        expect(doc.querySelectorAll('#about-limitations li').length).to.equal 17
         expect(doc.querySelector('#pane-about a[href*="zero-peak/ZeroOmega"]')).to.not.equal null
         dialog = dom.window.OmegaOptionsText.dialog
         for key in ['dialog_deleteProfile', 'dialog_deleteProfileWithRules', 'dialog_deleteRule', 'dialog_deleteSwitchRule', 'dialog_removeFavorite']
@@ -2069,3 +2069,231 @@ describe 'options P3 订阅与同步（t26）', ->
       expect(calls[1].reset.syncBackendType).to.equal 'gist'
       expect(doc.getElementById('sync-msg').textContent).to.contain '已重置同步'
       dom.window.close()
+
+# ---- W1/B0：自动切换规则集导入 / 导出（t5，仅追加） ----
+makeRuleSetOptions = ->
+  opts = makeOptions()
+  opts._options['+auto switch'] =
+    name: 'auto switch'
+    profileType: 'SwitchProfile'
+    color: '#99dd99'
+    rules: [{condition: {conditionType: 'HostWildcardCondition', pattern: '*.example.com'}, profileName: 'proxy'}]
+    defaultProfileName: 'proxy'
+  opts
+
+openRuleSetPane = (dom, doc) ->
+  showPane(dom, 'switch')
+  waitFor((-> doc.getElementById('switch-profile').value == 'auto switch' and doc.querySelectorAll('#switch-rows tr').length >= 1), '自动切换规则集面板未就绪')
+
+describe 'options W1/B0 自动切换规则集导入导出（t5）', ->
+  @timeout 8000
+
+  it 'W1-B0 导入 Switchy 文本：规则表出现对应行、计数与摘要刷新', ->
+    opts = makeRuleSetOptions()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+    .then ->
+      openRuleSetPane(dom, doc)
+    .then ->
+      expect(doc.getElementById('switch-ruleset-card')).to.not.equal null
+      expect(doc.getElementById('switch-ruleset-format').value).to.equal 'auto'
+      expect(doc.getElementById('switch-ruleset-mode').value).to.equal 'merge'
+      expect(doc.getElementById('switch-ruleset-invalid').value).to.equal 'strict'
+      expect(doc.getElementById('switch-ruleset-default-target').value).to.equal 'proxy'
+      expect(doc.getElementById('switch-ruleset-summary').hidden).to.equal true
+      doc.getElementById('switch-ruleset-text').value = '*.one.test +proxy\n*.two.test proxy\n'
+      click(dom, doc.getElementById('switch-ruleset-import'))
+      waitFor((-> doc.querySelectorAll('#switch-rows tr').length == 3), '导入后规则表未出现对应行')
+    .then ->
+      rules = opts._options['+auto switch'].rules
+      expect(rules.length).to.equal 3
+      expect(rules[1].condition.pattern).to.equal '*.one.test'
+      expect(rules[1].condition.conditionType).to.equal 'HostWildcardCondition'
+      expect(rules[1].profileName).to.equal 'proxy'
+      expect(rules[2].condition.pattern).to.equal '*.two.test'
+      expect(rules[2].profileName).to.equal 'proxy'
+      expect(doc.getElementById('switch-ruleset-summary').hidden).to.equal false
+      expect(doc.getElementById('switch-ruleset-count-added').textContent).to.equal '2'
+      expect(doc.getElementById('switch-ruleset-count-duplicates').textContent).to.equal '0'
+      expect(doc.getElementById('switch-ruleset-count-skipped').textContent).to.equal '0'
+      expect(doc.querySelectorAll('#switch-ruleset-errors li').length).to.equal 0
+      expect(doc.getElementById('switch-ruleset-msg').textContent).to.contain '已导入 2 条规则'
+      expect(doc.getElementById('switch-ruleset-msg').className).to.contain 'ok'
+      expect(doc.getElementById('badge-switch').textContent).to.equal '3'
+      dom.window.close()
+
+  it 'W1-B0 目标代理下拉：规则行没有目标列时使用所选目标代理', ->
+    opts = makeRuleSetOptions()
+    opts._options['+backup'] =
+      name: 'backup'
+      profileType: 'FixedProfile'
+      color: '#7ff0b2'
+      fallbackProxy: {scheme: 'http', host: '3.3.3.3', port: 1080}
+      bypassList: []
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+    .then ->
+      openRuleSetPane(dom, doc)
+    .then ->
+      target = doc.getElementById('switch-ruleset-default-target')
+      names = (option.value for option in target.options)
+      expect(names).to.include 'proxy'
+      expect(names).to.include 'backup'
+      target.value = 'backup'
+      doc.getElementById('switch-ruleset-format').value = 'switchy'
+      doc.getElementById('switch-ruleset-mode').value = 'merge'
+      doc.getElementById('switch-ruleset-text').value = '*.fallback.test\n'
+      click(dom, doc.getElementById('switch-ruleset-import'))
+      waitFor((-> doc.querySelectorAll('#switch-rows tr').length == 2), '缺目标列的规则未导入')
+    .then ->
+      rules = opts._options['+auto switch'].rules
+      expect(rules.length).to.equal 2
+      expect(rules[1].condition.pattern).to.equal '*.fallback.test'
+      expect(rules[1].profileName).to.equal 'backup'
+      expect(doc.getElementById('switch-ruleset-msg').textContent).to.contain '已导入 1 条规则'
+      dom.window.close()
+
+  it 'W1-B0 严格模式遇到非法行：显示错误行号且规则不变', ->
+    opts = makeRuleSetOptions()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+    .then ->
+      openRuleSetPane(dom, doc)
+    .then ->
+      doc.getElementById('switch-ruleset-text').value = '*.ok.test +proxy\nNopeCondition: x +proxy\n*.bad.test +ghost\n'
+      click(dom, doc.getElementById('switch-ruleset-import'))
+      waitFor((-> doc.getElementById('switch-ruleset-summary').hidden == false and doc.querySelectorAll('#switch-ruleset-errors li').length == 2 and doc.getElementById('switch-ruleset-msg').textContent.indexOf('导入失败') >= 0), '严格模式错误未渲染')
+    .then ->
+      rules = opts._options['+auto switch'].rules
+      expect(rules.length).to.equal 1
+      expect(rules[0].condition.pattern).to.equal '*.example.com'
+      expect(doc.querySelectorAll('#switch-rows tr').length).to.equal 1
+      expect(doc.getElementById('switch-ruleset-count-added').textContent).to.equal '0'
+      expect(doc.getElementById('switch-ruleset-count-duplicates').textContent).to.equal '0'
+      expect(doc.getElementById('switch-ruleset-count-skipped').textContent).to.equal '2'
+      items = doc.querySelectorAll('#switch-ruleset-errors li')
+      expect(items[0].getAttribute('data-line')).to.equal '2'
+      expect(items[0].getAttribute('data-reason')).to.equal 'unknown_condition_type'
+      expect(items[0].textContent).to.contain '第 2 行'
+      expect(items[1].getAttribute('data-line')).to.equal '3'
+      expect(items[1].getAttribute('data-reason')).to.equal 'unknown_target'
+      expect(items[1].textContent).to.contain '第 3 行'
+      expect(doc.getElementById('switch-ruleset-msg').className).to.contain 'err'
+      expect(doc.getElementById('badge-switch').textContent).to.equal '1'
+      dom.window.close()
+
+  it 'W1-B0 跳过非法行模式：有效行部分写入并逐行报告', ->
+    opts = makeRuleSetOptions()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+    .then ->
+      openRuleSetPane(dom, doc)
+    .then ->
+      doc.getElementById('switch-ruleset-mode').value = 'merge'
+      doc.getElementById('switch-ruleset-invalid').value = 'skip'
+      doc.getElementById('switch-ruleset-format').value = 'auto'
+      doc.getElementById('switch-ruleset-text').value = '*.ok.test +proxy\nNopeCondition: x +proxy\n*.ghost.test +ghost\n'
+      click(dom, doc.getElementById('switch-ruleset-import'))
+      waitFor((-> doc.querySelectorAll('#switch-rows tr').length == 2 and doc.querySelectorAll('#switch-ruleset-errors li').length == 2), 'skip 模式未部分写入')
+    .then ->
+      rules = opts._options['+auto switch'].rules
+      expect(rules.length).to.equal 2
+      expect(rules[1].condition.pattern).to.equal '*.ok.test'
+      expect(rules[1].profileName).to.equal 'proxy'
+      expect(doc.getElementById('switch-ruleset-count-added').textContent).to.equal '1'
+      expect(doc.getElementById('switch-ruleset-count-skipped').textContent).to.equal '2'
+      lines = (li.getAttribute('data-line') for li in doc.querySelectorAll('#switch-ruleset-errors li'))
+      expect(lines).to.deep.equal ['2', '3']
+      expect(doc.getElementById('switch-ruleset-msg').textContent).to.contain '已导入 1 条规则'
+      expect(doc.getElementById('badge-switch').textContent).to.equal '2'
+      dom.window.close()
+
+  it 'W1-B0 导出后可再次导入（往返）且替换模式清空旧规则前需确认', ->
+    opts = makeRuleSetOptions()
+    opts._options['+auto switch'].rules.push {condition: {conditionType: 'HostWildcardCondition', pattern: '*.other.test'}, profileName: 'proxy'}
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    exported = ''
+    confirmMessages = []
+    waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+    .then ->
+      openRuleSetPane(dom, doc)
+    .then ->
+      doc.getElementById('switch-ruleset-export-format').value = 'switchy'
+      click(dom, doc.getElementById('switch-ruleset-export'))
+      waitFor((-> doc.getElementById('switch-ruleset-export-text').value.length > 0 and doc.getElementById('switch-ruleset-export-msg').textContent.indexOf('已导出 2 条规则') >= 0), '导出未完成')
+    .then ->
+      exported = doc.getElementById('switch-ruleset-export-text').value
+      expect(exported).to.contain '*.example.com +proxy'
+      expect(exported).to.contain '*.other.test +proxy'
+      expect(doc.getElementById('switch-ruleset-export-errors').hidden).to.equal true
+      expect(doc.getElementById('switch-ruleset-export-msg').className).to.contain 'ok'
+      # 替换模式：先取消确认，规则不变、不发请求。
+      dom.window.confirm = (message) -> confirmMessages.push message; false
+      doc.getElementById('switch-ruleset-text').value = exported
+      doc.getElementById('switch-ruleset-format').value = 'switchy'
+      doc.getElementById('switch-ruleset-mode').value = 'replace'
+      doc.getElementById('switch-ruleset-invalid').value = 'strict'
+      click(dom, doc.getElementById('switch-ruleset-import'))
+      waitFor((-> confirmMessages.length == 1 and doc.getElementById('switch-ruleset-msg').textContent.indexOf('已取消') >= 0), '替换模式未先确认')
+    .then ->
+      expect(confirmMessages[0]).to.contain 'auto switch'
+      expect(confirmMessages[0]).to.contain '2'
+      expect(opts._options['+auto switch'].rules.length).to.equal 2
+      expect(doc.querySelectorAll('#switch-rows tr').length).to.equal 2
+      # 在内存里塞入一条旧规则，确认替换模式真的清空旧规则再写入导出的 2 条。
+      opts._options['+auto switch'].rules.push {condition: {conditionType: 'HostWildcardCondition', pattern: '*.stale.test'}, profileName: 'proxy'}
+      dom.window.confirm = (message) -> confirmMessages.push message; true
+      click(dom, doc.getElementById('switch-ruleset-import'))
+      waitFor((-> confirmMessages.length == 2 and doc.getElementById('switch-ruleset-msg').textContent.indexOf('已导入 2 条规则') >= 0 and doc.querySelectorAll('#switch-rows tr').length == 2), '替换导入未完成')
+    .then ->
+      rules = opts._options['+auto switch'].rules
+      expect(rules.length).to.equal 2
+      patterns = (r.condition.pattern for r in rules)
+      expect(patterns).to.deep.equal ['*.example.com', '*.other.test']
+      expect(rules.every((r) -> r.profileName == 'proxy')).to.equal true
+      expect(doc.getElementById('switch-ruleset-count-added').textContent).to.equal '2'
+      expect(doc.getElementById('switch-ruleset-count-skipped').textContent).to.equal '0'
+      expect(doc.getElementById('switch-ruleset-msg').className).to.contain 'ok'
+      dom.window.close()
+
+  it 'W1-B0 导出格式选择、复制/下载与 Omega JSON 导出文本回读', ->
+    opts = makeRuleSetOptions()
+    dom = mount('ui/options.html', 'ui/options.js', makeChrome(opts, 'https://example.com/'))
+    doc = dom.window.document
+    copied = null
+    waitFor((-> doc.getElementById('global-profile').options.length > 0), '初始化未完成')
+    .then ->
+      openRuleSetPane(dom, doc)
+    .then ->
+      Object.defineProperty(dom.window.navigator, 'clipboard', {value: {writeText: (text) -> copied = text; Promise.resolve()}, configurable: true})
+      doc.getElementById('switch-ruleset-export-format').value = 'omega'
+      click(dom, doc.getElementById('switch-ruleset-export'))
+      waitFor((-> doc.getElementById('switch-ruleset-export-text').value.length > 0 and doc.getElementById('switch-ruleset-export-msg').textContent.indexOf('已导出 1 条规则') >= 0), 'Omega 导出未完成')
+    .then ->
+      text = doc.getElementById('switch-ruleset-export-text').value
+      parsed = JSON.parse(text)
+      expect(parsed).to.be.an 'array'
+      expect(parsed[0].conditionType).to.equal 'HostWildcardCondition'
+      expect(parsed[0].pattern).to.equal '*.example.com'
+      expect(parsed[0].targetName).to.equal 'proxy'
+      click(dom, doc.getElementById('switch-ruleset-copy'))
+      waitFor((-> copied == text and doc.getElementById('switch-ruleset-export-msg').textContent.indexOf('已复制') >= 0), '复制未写入剪贴板')
+    .then ->
+      click(dom, doc.getElementById('switch-ruleset-download'))
+      expect(doc.getElementById('switch-ruleset-export-msg').textContent).to.contain 'SwitchRules_auto_switch.json'
+      doc.getElementById('switch-ruleset-text').value = doc.getElementById('switch-ruleset-export-text').value
+      doc.getElementById('switch-ruleset-format').value = 'omega'
+      doc.getElementById('switch-ruleset-mode').value = 'merge'
+      click(dom, doc.getElementById('switch-ruleset-import'))
+      waitFor((-> doc.getElementById('switch-ruleset-msg').textContent.indexOf('没有新增规则') >= 0), 'Omega 导出文本未识别为重复规则')
+    .then ->
+      expect(opts._options['+auto switch'].rules.length).to.equal 1
+      expect(doc.getElementById('switch-ruleset-count-added').textContent).to.equal '0'
+      expect(doc.getElementById('switch-ruleset-count-duplicates').textContent).to.equal '1'
+      dom.window.close()
+

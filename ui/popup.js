@@ -12,8 +12,12 @@
     canAddCondition: false, conditionTargets: [], currentProfileName: '',
     tabId: null, pageInfo: null, tempDomain: '', tempRuleProfileName: '', tempBusy: false,
     errorCount: 0, summary: {}, requestPort: null,
-    // P3-X01：界面语言设置（'' = 跟随浏览器，由 chrome.i18n 处理）与解析后的生效 locale。
-    uiLanguage: '', uiLocale: 'zh_CN'
+    // P3-X01：界面语言设置（'' = 跟随浏览器）与解析后的生效 locale。
+    uiLanguage: '', uiLocale: 'zh_CN',
+    // C1：全局情景模式切换（内置 + 自定义）、快捷切换列表与刷新选项。
+    isSystemProfile: false, quickSwitchProfiles: [], refreshOnProfileChange: false,
+    profileBusy: false, conditionType: 'HostWildcardCondition', conditionLevel: 0,
+    selectedDomains: {}, externalBusy: false
   };
 
   // zh_CN 文案（与 src/omega-locales/zh_CN/LC_MESSAGES/omega-web.po 的 popup_* 词条一致）。
@@ -51,10 +55,11 @@
 
   function t(key, fallback) {
     try {
-      // P3-X01：显式设置 uiLanguage 时覆盖浏览器语言（chrome.i18n 只能跟随浏览器 UI 语言）。
+      // P3-X01/C4：i18n.js 随页面加载时总是优先取词（locale 由 uiLanguage 或浏览器语言解析）。
+      // 扩展页内的 chrome.i18n.getMessage 只作为次级来源；两者都缺失时回落到本地 zh_CN 文案。
       var lib = (typeof window !== 'undefined' && (window.ZeroOmegaI18n || window.OmegaI18n)) || null;
-      if (state.uiLanguage && lib) {
-        var translated = lib.t(key, state.uiLocale);
+      if (lib) {
+        var translated = lib.t(key, state.uiLocale || 'zh_CN');
         if (translated && translated !== key) return translated;
       }
       if (typeof chrome !== 'undefined' && chrome.i18n &&
@@ -83,14 +88,19 @@
     lib.apply(doc, state.uiLocale);
   }
 
-  // 读取常规设置里的 uiLanguage；后台未提供或读取失败时保持默认（跟随浏览器）。
+  // 读取常规设置里的 uiLanguage 与快捷切换列表；后台未提供或读取失败时保持默认（跟随浏览器）。
   async function loadUiLanguage() {
     var setting = '';
+    var gs = null;
     try {
-      var gs = await send('getGeneralSettings');
+      gs = await send('getGeneralSettings');
       if (gs && typeof gs.uiLanguage === 'string') setting = gs.uiLanguage;
     } catch (e) { /* 旧后台或无设置时保持默认 */ }
     state.uiLanguage = setting;
+    if (gs && Array.isArray(gs.quickSwitchProfiles)) {
+      state.quickSwitchProfiles = gs.quickSwitchProfiles.slice();
+    }
+    state.refreshOnProfileChange = !!(gs && gs.refreshOnProfileChange === true);
     applyPopupLanguage();
   }
 
@@ -181,6 +191,327 @@
     }
     if (target) select.value = target;
     select.disabled = names.length === 0;
+  }
+
+  // ── C1（ZO 7.1）：全局情景模式切换列表 ─────────────────────────────────────
+  // 数据来源：getSiteProxyProfiles 已回传内置（direct/system，builtin=true）与全部自定义 profile 的
+  // name/profileType/color；隐藏 "_" 前缀（内部/临时）与不可作为全局结果的类型。
+  var SWITCHABLE_PROFILE_TYPES = [
+    'SystemProfile', 'DirectProfile', 'FixedProfile', 'SwitchProfile',
+    'VirtualProfile', 'PacProfile', 'RuleListProfile'
+  ];
+  var PROFILE_TYPE_ORDER = {
+    SystemProfile: 0, DirectProfile: 1, FixedProfile: 2, PacProfile: 3,
+    VirtualProfile: 4, SwitchProfile: 5, RuleListProfile: 6
+  };
+
+  function switchableProfiles() {
+    var seen = {};
+    var out = [];
+    (state.profiles || []).forEach(function (profile) {
+      if (!profile || !profile.name) return;
+      if (profile.name.charAt(0) === '_') return;
+      if (seen[profile.name]) return;
+      var type = profile.profileType || '';
+      var builtinName = profile.name === 'direct' || profile.name === 'system';
+      if (SWITCHABLE_PROFILE_TYPES.indexOf(type) < 0 && !(builtinName && profile.builtin !== false)) return;
+      seen[profile.name] = true;
+      out.push(profile);
+    });
+    out.sort(function (a, b) {
+      var ta = PROFILE_TYPE_ORDER[a.profileType] != null ? PROFILE_TYPE_ORDER[a.profileType] : 99;
+      var tb = PROFILE_TYPE_ORDER[b.profileType] != null ? PROFILE_TYPE_ORDER[b.profileType] : 99;
+      if (ta !== tb) return ta - tb;
+      return String(a.name) < String(b.name) ? -1 : (String(a.name) > String(b.name) ? 1 : 0);
+    });
+    return out;
+  }
+
+  function isActiveProfile(profile) {
+    var isSystem = profile.profileType === 'SystemProfile' || profile.name === 'system';
+    if (state.isSystemProfile) return isSystem;
+    if (isSystem) return false;
+    return !!state.currentProfileName && state.currentProfileName === profile.name;
+  }
+
+  // 生效但未直接应用：系统代理激活时，名义 currentProfileName 指向的结果 profile（上游 isEffective 语义）。
+  function isEffectiveProfile(profile) {
+    var isSystem = profile.profileType === 'SystemProfile' || profile.name === 'system';
+    if (!state.isSystemProfile || isSystem) return false;
+    return !!state.currentProfileName && state.currentProfileName === profile.name;
+  }
+
+  function renderSwitcher() {
+    var section = $('profile-switcher');
+    var list = $('profile-list');
+    if (!section || !list) return;
+    var profiles = switchableProfiles();
+    list.textContent = '';
+    profiles.forEach(function (profile) {
+      var button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'profile-item';
+      button.setAttribute('data-profile', profile.name);
+      button.setAttribute('data-profile-type', profile.profileType || '');
+      if (profile.profileType) button.title = profile.profileType;
+      var dot = doc.createElement('span');
+      dot.className = 'dot';
+      dot.setAttribute('aria-hidden', 'true');
+      if (profile.color) dot.style.background = profile.color;
+      button.appendChild(dot);
+      var label = doc.createElement('span');
+      label.className = 'profile-name';
+      label.textContent = profile.name;
+      button.appendChild(label);
+      var active = isActiveProfile(profile);
+      var effective = isEffectiveProfile(profile);
+      if (active) button.classList.add('active');
+      if (effective) button.classList.add('effective');
+      if (active) button.setAttribute('aria-current', 'true');
+      button.disabled = state.profileBusy === true;
+      list.appendChild(button);
+    });
+    section.hidden = profiles.length === 0;
+    var empty = $('profile-empty');
+    if (empty) empty.hidden = profiles.length > 0;
+  }
+
+  function adoptFreshState(result) {
+    if (!result || typeof result !== 'object') return;
+    state.notControllable = result.proxyNotControllable || '';
+    state.externalProfile = result.externalProfile || null;
+    state.showExternalProfile = result.showExternalProfile !== false;
+    state.canAddCondition = result.currentProfileCanAddRule === true;
+    state.currentProfileName = result.currentProfileName || '';
+    state.isSystemProfile = result.isSystemProfile === true;
+    state.conditionTargets = Array.isArray(result.validResultProfiles)
+      ? result.validResultProfiles.slice() : [];
+    renderNotControllable();
+    renderExternalProfile();
+    renderSwitcher();
+    renderConditionTargets();
+    renderAutoSwitch();
+    renderTempRule();
+    renderRequestError();
+  }
+
+  function stateQuery() {
+    return {
+      proxyNotControllable: null,
+      externalProfile: null,
+      showExternalProfile: true,
+      currentProfileCanAddRule: false,
+      currentProfileName: '',
+      isSystemProfile: false,
+      validResultProfiles: []
+    };
+  }
+
+  // 点击弹窗顶部情景模式 / 数字快捷键 → 全局切换；受 -refreshOnProfileChange 控制是否刷新当前页。
+  async function applyProfileByName(name) {
+    if (state.profileBusy || !name) return;
+    var profile = null;
+    (state.profiles || []).forEach(function (item) { if (item && item.name === name) profile = item; });
+    var isSystem = name === 'system' || !!(profile && profile.profileType === 'SystemProfile');
+    state.profileBusy = true;
+    renderSwitcher();
+    try {
+      await send('applyProfile', name);
+      // 先乐观更新，使 await 返回后立刻反映；随后用后端真实状态校正（真实 Options 会同步 state）。
+      state.currentProfileName = name;
+      state.isSystemProfile = isSystem;
+      showToast(t('popup_profileApplied', '已切换到情景模式：') + name, 'ok');
+      try {
+        var fresh = await send('getState', stateQuery());
+        if (fresh && (fresh.currentProfileName === name ||
+            (isSystem && fresh.isSystemProfile === true))) {
+          state.profileBusy = false;
+          adoptFreshState(fresh);
+          if (isSystem || fresh.currentProfileName === name) {
+            // adoptFreshState 内部已重绘；这里只补刷新动作。
+          }
+        }
+      } catch (e) { /* 后台未返回新状态时保留乐观更新 */ }
+      if (state.refreshOnProfileChange && state.tabId != null && chrome.tabs &&
+          typeof chrome.tabs.reload === 'function') {
+        try { chrome.tabs.reload(state.tabId); } catch (e) {}
+      }
+    } catch (error) {
+      showToast((error && error.message) || t('popup_profileApplyFailed', '切换情景模式失败'), 'err');
+      try {
+        var fallback = await send('getState', stateQuery());
+        if (fallback) adoptFreshState(fallback);
+      } catch (e) {}
+    } finally {
+      state.profileBusy = false;
+      renderSwitcher();
+    }
+  }
+
+  // ── C1（ZO 7.2/7.3/7.4）：键盘快捷键与帮助层 ───────────────────────────────
+
+  function popupKeysLib() {
+    return (typeof window !== 'undefined' && window.ZeroOmegaPopupKeys) || null;
+  }
+
+  function keyboardHelpDialog() { return $('keyboard-help'); }
+
+  function isKeyboardHelpOpen() {
+    var dialog = keyboardHelpDialog();
+    return !!(dialog && (dialog.hasAttribute('open') || dialog.open === true));
+  }
+
+  function renderKeyboardHelp() {
+    var lib = popupKeysLib();
+    var list = $('keyboard-help-list');
+    if (!lib || !list) return;
+    list.textContent = '';
+    lib.helpEntries().forEach(function (entry) {
+      var dt = doc.createElement('dt');
+      if (entry.action === 'quick') {
+        var range = doc.createElement('kbd');
+        range.textContent = '1 – 9';
+        range.setAttribute('data-key', '1-9');
+        dt.appendChild(range);
+      } else {
+        entry.keys.forEach(function (key) {
+          var kbd = doc.createElement('kbd');
+          kbd.textContent = key;
+          kbd.setAttribute('data-key', key);
+          dt.appendChild(kbd);
+        });
+      }
+      var dd = doc.createElement('dd');
+      dd.setAttribute('data-help', entry.help);
+      dd.textContent = t(entry.help, entry.keys.join('/'));
+      list.appendChild(dt);
+      list.appendChild(dd);
+    });
+  }
+
+  function openKeyboardHelp() {
+    var dialog = keyboardHelpDialog();
+    if (!dialog) return;
+    renderKeyboardHelp();
+    if (typeof dialog.showModal === 'function') {
+      try { dialog.showModal(); } catch (e) { dialog.setAttribute('open', ''); }
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  }
+
+  function closeKeyboardHelp() {
+    var dialog = keyboardHelpDialog();
+    if (!dialog) return;
+    if (typeof dialog.close === 'function' && dialog.open === true) {
+      try { dialog.close(); } catch (e) { dialog.removeAttribute('open'); }
+      if (dialog.hasAttribute('open')) dialog.removeAttribute('open');
+    } else {
+      dialog.removeAttribute('open');
+    }
+  }
+
+  function toggleKeyboardHelp() {
+    if (isKeyboardHelpOpen()) {
+      closeKeyboardHelp();
+    } else {
+      $('external-save-hint'); // no-op 占位：保持函数副作用仅限帮助层
+      openKeyboardHelp();
+    }
+  }
+
+  function moveProfileFocus(step) {
+    var buttons = doc.querySelectorAll ? doc.querySelectorAll('#profile-list button[data-profile]') : [];
+    if (!buttons || !buttons.length) return;
+    var current = -1;
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i] === doc.activeElement) { current = i; break; }
+    }
+    var next = current < 0
+      ? (step >= 0 ? 0 : buttons.length - 1)
+      : (current + step + buttons.length) % buttons.length;
+    try { buttons[next].focus(); } catch (e) {}
+  }
+
+  function focusTempRule() {
+    var section = $('temp-rule');
+    if (!section || section.hidden) return;
+    var target = $('temp-rule-target');
+    if (!target) return;
+    if (typeof target.scrollIntoView === 'function') {
+      try { target.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+    }
+    try { target.focus(); } catch (e) {}
+  }
+
+  function focusRequestInfo() {
+    var section = $('request-error');
+    if (!section || section.hidden) {
+      showToast(t('popup_noRequestErrors', '当前页面没有加载失败的资源。'), '');
+      return;
+    }
+    var button = $('configure-monitor');
+    if (!button) return;
+    if (typeof button.scrollIntoView === 'function') {
+      try { button.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+    }
+    try { button.focus(); } catch (e) {}
+  }
+
+  // 帮助层打开时只响应 ?（关闭），其余快捷键不穿透到页面操作。
+  function handleShortcut(entry, event) {
+    if (!entry) return;
+    if (isKeyboardHelpOpen()) {
+      if (entry.action === 'help') {
+        if (event && event.preventDefault) event.preventDefault();
+        closeKeyboardHelp();
+      }
+      return;
+    }
+    var action = entry.action;
+    if (action === 'help') {
+      if (event && event.preventDefault) event.preventDefault();
+      openKeyboardHelp();
+    } else if (action === 'direct') {
+      applyProfileByName('direct');
+    } else if (action === 'system') {
+      applyProfileByName('system');
+    } else if (action === 'quick') {
+      var name = state.quickSwitchProfiles[entry.index - 1];
+      if (name) {
+        applyProfileByName(name);
+      } else {
+        showToast(t('popup_quickSwitchMissing', '快捷切换列表未配置第 {index} 项')
+          .replace(/\{index\}/g, String(entry.index)), '');
+      }
+    } else if (action === 'external') {
+      var external = $('external-profile');
+      if (external && !external.hidden) saveExternalProfile();
+    } else if (action === 'addRule') {
+      var add = $('add');
+      if ($('workspace') && !$('workspace').hidden && add && !add.disabled) addRule();
+    } else if (action === 'tempRule') {
+      focusTempRule();
+    } else if (action === 'requestInfo') {
+      focusRequestInfo();
+    } else if (action === 'options') {
+      var options = $('open-options');
+      if (options) options.click();
+    } else if (action === 'move') {
+      moveProfileFocus(entry.step >= 0 ? 1 : -1);
+    }
+  }
+
+  function initKeyboard() {
+    var lib = popupKeysLib();
+    var helpButton = $('open-keyboard-help');
+    if (!lib) {
+      // jsdom 旧测试只加载 popup.js；真实页面总会加载 popup_keys.js。缺失时隐藏入口而不报错。
+      if (helpButton) helpButton.hidden = true;
+      return;
+    }
+    renderKeyboardHelp();
+    if (typeof lib.install === 'function') lib.install(doc, handleShortcut);
   }
 
   function makeChip(text) {
@@ -291,8 +622,63 @@
     section.hidden = false;
     $('external-profile-label').textContent = t('popup_externalProfile');
     var name = $('external-profile-name');
-    name.textContent = profile.name || '';
+    var suggested = profile.name || '';
+    name.value = suggested;
+    // 兼容旧断言：历史上该节点是 <strong>，测试读取 textContent；input 的 textContent 不随 value 变化，故同步镜像。
+    name.textContent = suggested;
     name.title = t('popup_externalProfileName');
+    var save = $('save-external-profile');
+    save.disabled = state.externalBusy;
+    save.textContent = t('popup_externalSave', '保存为情景模式');
+    $('external-save-hint').hidden = true;
+  }
+
+  function externalNameError(rawName) {
+    var name = String(rawName == null ? '' : rawName).trim();
+    if (!name) return 'popup_externalNameEmpty';
+    if (name.charAt(0) === '_') return 'popup_externalNameReserved';
+    if (name === 'direct' || name === 'system') return 'popup_externalNameTaken';
+    var names = state.profiles.map(function (item) { return item && item.name; });
+    if (names.indexOf(name) >= 0) return 'popup_externalNameTaken';
+    return '';
+  }
+
+  // C1（ZO 5.3）：把外部程序/扩展提供的代理配置命名保存为自定义情景模式，并立即应用。
+  // 上游 saveExternal：addProfile(profile) → applyProfile(name)；后端 addProfile 校验名称唯一与 profileType。
+  async function saveExternalProfile() {
+    if (state.externalBusy) return;
+    var profile = state.externalProfile;
+    if (!profile) return;
+    var input = $('external-profile-name');
+    var hint = $('external-save-hint');
+    var name = String(input.value == null ? '' : input.value).trim();
+    var reason = externalNameError(name);
+    if (reason) {
+      hint.textContent = t(reason);
+      hint.hidden = false;
+      return;
+    }
+    hint.hidden = true;
+    var payload = {};
+    Object.keys(profile).forEach(function (key) { payload[key] = profile[key]; });
+    payload.name = name;
+    state.externalBusy = true;
+    renderExternalProfile();
+    input.value = name;
+    try {
+      await send('addProfile', payload);
+      await send('applyProfile', name);
+      state.currentProfileName = name;
+      state.isSystemProfile = payload.profileType === 'SystemProfile';
+      showToast(t('popup_externalSaved') + name, 'ok');
+    } catch (error) {
+      hint.textContent = (error && error.message) || t('popup_externalSaveFailed');
+      hint.hidden = false;
+    } finally {
+      state.externalBusy = false;
+      var save = $('save-external-profile');
+      if (save) save.disabled = false;
+    }
   }
 
   // ── P1-ZO-09: 加入自动切换 ────────────────────────────────────────────────
@@ -308,6 +694,7 @@
     Array.prototype.forEach.call(domainButtons, function (button) {
       button.disabled = state.busy || !canAddFailedDomain();
     });
+    syncBatchAddButton();
   }
 
   function renderConditionTargets() {
@@ -325,6 +712,54 @@
     select.disabled = state.conditionTargets.length === 0;
   }
 
+  // C1（ZO 7.6）：条件类型 + 当前域名，按子域层级轮换生成条件 pattern。
+  // HostWildcard：*.host（含自身与子域）→ **.host（仅子域）→ host（仅自身）→ 循环。
+  // UrlWildcard 用同样的前缀嵌入 *://…/*；HostRegex 用等价的正则写法；Keyword 固定为域名本身。
+  var CONDITION_TYPES = ['HostWildcardCondition', 'UrlWildcardCondition', 'KeywordCondition', 'HostRegexCondition'];
+  var SUBDOMAIN_LEVELS = 3;
+
+  function escapeHostRegex(host) {
+    return String(host).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function normalizeConditionLevel(level) {
+    var n = Number(level) || 0;
+    return ((n % SUBDOMAIN_LEVELS) + SUBDOMAIN_LEVELS) % SUBDOMAIN_LEVELS;
+  }
+
+  function hostPatternForLevel(host, level) {
+    var lv = normalizeConditionLevel(level);
+    if (lv === 0) return '*.' + host;
+    if (lv === 1) return '**.' + host;
+    return String(host);
+  }
+
+  function suggestConditionPattern(host, type, level) {
+    var lv = normalizeConditionLevel(level);
+    if (type === 'UrlWildcardCondition') return '*://' + hostPatternForLevel(host, lv) + '/*';
+    if (type === 'HostRegexCondition') {
+      var escaped = escapeHostRegex(host);
+      if (lv === 0) return '(^|\\.)' + escaped + '$';
+      if (lv === 1) return '\\.' + escaped + '$';
+      return '^' + escaped + '$';
+    }
+    if (type === 'KeywordCondition') return String(host);
+    return hostPatternForLevel(host, lv);
+  }
+
+  function renderConditionHelp() {
+    var panel = $('condition-help-panel');
+    var button = $('condition-help');
+    if (!panel || !button) return;
+    var open = !panel.hidden;
+    button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open) {
+      panel.textContent = '';
+      return;
+    }
+    panel.textContent = t('condition_help_' + state.conditionType, '');
+  }
+
   function renderAutoSwitch() {
     var section = $('auto-switch');
     if (!state.host) {
@@ -333,31 +768,54 @@
       return;
     }
     section.hidden = false;
-    $('condition-pattern').textContent = '*.' + state.host;
+    var typeSelect = $('condition-type');
+    if (typeSelect && CONDITION_TYPES.indexOf(state.conditionType) < 0) state.conditionType = CONDITION_TYPES[0];
+    if (typeSelect) typeSelect.value = state.conditionType;
+    state.conditionLevel = normalizeConditionLevel(state.conditionLevel);
+    var pattern = suggestConditionPattern(state.host, state.conditionType, state.conditionLevel);
+    $('condition-pattern').textContent = pattern;
+    $('condition-pattern').setAttribute('data-condition-type', state.conditionType);
+    var levelButton = $('subdomain-level');
+    if (levelButton) {
+      levelButton.textContent = hostPatternForLevel(state.host, state.conditionLevel);
+      levelButton.setAttribute('data-level', String(state.conditionLevel));
+    }
+    var helpPanel = $('condition-help-panel');
+    // 词条按当前条件类型取；面板打开时切换类型会同步刷新。
+    renderConditionHelp();
     var hint = $('add-condition-hint');
     var message = '';
     if (!state.canAddCondition) {
       message = t('popup_requestErrorCannotAddCondition');
     } else if (state.conditionTargets.length === 0) {
-      message = '当前没有可用的目标情景模式。';
+      message = t('popup_noConditionTargets', '当前没有可用的目标情景模式。');
     }
     hint.textContent = message;
     hint.hidden = !message;
     syncButtons();
   }
 
+  function toggleConditionHelp(force) {
+    var panel = $('condition-help-panel');
+    if (!panel) return;
+    var open = typeof force === 'boolean' ? force : panel.hidden;
+    panel.hidden = !open;
+    renderConditionHelp();
+  }
+
   async function addConditionRule() {
     if (state.busy || !canAddNow()) return;
     var target = $('add-condition-target').value;
     if (!target) return;
-    var condition = { conditionType: 'HostWildcardCondition', pattern: '*.' + state.host };
+    var pattern = suggestConditionPattern(state.host, state.conditionType, state.conditionLevel);
+    var condition = { conditionType: state.conditionType, pattern: pattern };
     state.busy = true;
     syncButtons();
     try {
       await send('addCondition', condition, target);
-      showToast('已加入自动切换：' + condition.pattern + ' → ' + target, 'ok');
+      showToast(t('popup_addConditionApplied', '已加入自动切换：') + condition.pattern + ' → ' + target, 'ok');
     } catch (error) {
-      showToast(error.message || '加入自动切换失败', 'err');
+      showToast(error.message || t('popup_addConditionFailed', '加入自动切换失败'), 'err');
     } finally {
       state.busy = false;
       syncButtons();
@@ -387,6 +845,50 @@
     return items;
   }
 
+  function selectedFailedDomains() {
+    return failedDomains().filter(function (item) {
+      return state.selectedDomains[item.baseDomain] === true;
+    });
+  }
+
+  function syncBatchAddButton() {
+    var button = $('request-error-add-selected');
+    if (!button) return;
+    var checked = selectedFailedDomains();
+    var targetSelect = $('request-error-target');
+    var hasTarget = !!(targetSelect && targetSelect.value);
+    button.disabled = state.busy || !state.canAddCondition || !hasTarget || checked.length === 0;
+    button.textContent = t('popup_requestErrorAddSelected', '将所选域名加入自动切换');
+    var count = $('request-error-selected-count');
+    if (count) {
+      count.textContent = checked.length
+        ? t('popup_requestErrorSelectedCount', '已选 {count} 个域名').replace(/\{count\}/g, String(checked.length))
+        : '';
+    }
+  }
+
+  function renderRequestErrorTargets() {
+    var select = $('request-error-target');
+    if (!select) return;
+    var previous = select.value;
+    select.textContent = '';
+    var targets = state.conditionTargets.slice();
+    targets.forEach(function (name) {
+      var option = doc.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      select.appendChild(option);
+    });
+    if (targets.indexOf(previous) >= 0) {
+      select.value = previous;
+    } else if (targets.indexOf(state.currentProfileName) >= 0) {
+      select.value = state.currentProfileName;
+    } else if (targets.length > 0) {
+      select.value = targets[0];
+    }
+    select.disabled = state.busy || targets.length === 0;
+  }
+
   function renderRequestError() {
     var section = $('request-error');
     var count = Number(state.errorCount) || 0;
@@ -410,6 +912,13 @@
     cannot.textContent = can ? '' : t('popup_requestErrorCannotAddCondition');
 
     var items = failedDomains();
+    // 只保留仍然失败且已勾选的域名；列表刷新（端口推送）时不让勾选状态丢失。
+    var present = {};
+    items.forEach(function (item) { present[item.baseDomain] = true; });
+    Object.keys(state.selectedDomains).forEach(function (domain) {
+      if (!present[domain]) delete state.selectedDomains[domain];
+    });
+
     var list = $('request-error-domains');
     list.textContent = '';
     list.hidden = items.length === 0;
@@ -417,6 +926,15 @@
       var li = doc.createElement('li');
       li.className = 'domain-row';
       li.setAttribute('data-domain', item.baseDomain);
+      var checkbox = doc.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'domain-check';
+      checkbox.setAttribute('data-domain', item.baseDomain);
+      checkbox.setAttribute('aria-label', item.baseDomain);
+      checkbox.checked = state.selectedDomains[item.baseDomain] === true;
+      // 批量加入需要当前情景模式可加规则且有可选目标；否则复选框禁用。
+      checkbox.disabled = state.busy || !state.canAddCondition;
+      li.appendChild(checkbox);
       var name = doc.createElement('code');
       name.textContent = item.baseDomain;
       li.appendChild(name);
@@ -434,6 +952,45 @@
       li.appendChild(button);
       list.appendChild(li);
     });
+
+    // C1（ZO 7.7）：区块级目标下拉 + 批量按钮。只有当前自动切换情景可加条件且存在结果 profile 时显示。
+    var batch = $('request-error-batch');
+    if (batch) {
+      var batchAvailable = state.canAddCondition && state.conditionTargets.length > 0;
+      batch.hidden = !batchAvailable;
+      if (batchAvailable) {
+        renderRequestErrorTargets();
+        syncBatchAddButton();
+      }
+    }
+  }
+
+  // 勾选多个失败域名后，一次性把它们作为 HostWildcardCondition 加入所选结果情景模式。
+  // 后端 addCondition 接受条件数组（options.coffee addCondition），一次调用原子写入。
+  async function addSelectedDomainConditions() {
+    if (state.busy || !state.canAddCondition) return;
+    var targetSelect = $('request-error-target');
+    var target = targetSelect ? targetSelect.value : '';
+    if (!target) return;
+    var conditions = selectedFailedDomains().map(function (item) {
+      return { conditionType: 'HostWildcardCondition', pattern: item.baseDomain };
+    });
+    if (!conditions.length) return;
+    state.busy = true;
+    syncButtons();
+    renderRequestError();
+    try {
+      await send('addCondition', conditions, target);
+      state.selectedDomains = {};
+      var text = conditions.map(function (item) { return item.pattern; }).join('、');
+      showToast(t('popup_addConditionApplied', '已加入自动切换：') + text + ' → ' + target, 'ok');
+    } catch (error) {
+      showToast(error.message || t('popup_addConditionFailed', '加入自动切换失败'), 'err');
+    } finally {
+      state.busy = false;
+      syncButtons();
+      renderRequestError();
+    }
   }
 
   async function addFailedDomainCondition(domain) {
@@ -654,6 +1211,7 @@
       showExternalProfile: true,
       currentProfileCanAddRule: false,
       currentProfileName: '',
+      isSystemProfile: false,
       validResultProfiles: []
     };
     try {
@@ -663,6 +1221,7 @@
       state.showExternalProfile = result.showExternalProfile !== false;
       state.canAddCondition = result.currentProfileCanAddRule === true;
       state.currentProfileName = result.currentProfileName || '';
+      state.isSystemProfile = result.isSystemProfile === true;
       state.conditionTargets = Array.isArray(result.validResultProfiles)
         ? result.validResultProfiles.slice() : [];
     } catch (e) {
@@ -670,6 +1229,7 @@
     }
     renderNotControllable();
     renderExternalProfile();
+    renderSwitcher();
     renderConditionTargets();
     renderAutoSwitch();
     renderTempRule();

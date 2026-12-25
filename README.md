@@ -11,36 +11,37 @@
 ### 代理
 
 - **站点代理白名单**：在弹窗里为当前站点选择代理，一条规则即可覆盖该站点。
-- **代理服务器**：选项页可直接新建 / 编辑 / 删除代理（HTTP、HTTPS、SOCKS4、SOCKS5），可配置不走代理的地址列表；删除代理时会连带清理引用它的站点规则。
+- **代理服务器**：选项页可直接新建 / 编辑 / 删除代理（HTTP、HTTPS、SOCKS4、SOCKS5），可配置不走代理的地址列表。主端点之外还能为 HTTP / HTTPS / FTP 分支分别填写端点与凭据（每个分支一个「凭据」按钮，可单独设置或清除，互不覆盖；只有存在对应协议端点的分支才会保留凭据）。支持 `#rrggbb` 自定义颜色与预设色块；虚拟代理未设颜色时只读显示「继承目标色」，自身不写回。`proxyDNS` 复选框默认开启（SOCKS5 远端解析，由 Firefox / 监听模式消费者读取；PAC 恒输出 SOCKS5）。
+- **删除保护与引用重定向**：被其他情景模式引用的代理不能直接删除，界面会列出引用者名单；可编辑一个虚拟代理，点「以本代理取代…」把指向旧代理的引用（Switch 规则、启动代理、快捷切换、站点规则等）整体改指向新代理，再删除旧代理。名称以单下划线 `_` 开头表示「隐藏」（列表带标签，弹窗常用切换弱化显示）；以双下划线 `__` 开头为系统保留名，前后端都拒绝创建/改名。
 - **全局代理**：没有命中站点规则时使用的代理；切换 `system` 会把代理控制权交还浏览器，此时站点规则不生效，界面会直接提示。
 - **子链接覆盖**：
   - 勾选「覆盖子域名」：规则对 `*.example.com` 生效（含 `example.com` 本身）。
   - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
 - **子资源继承代理（可开关）**：访问已命中白名单的网站时，其引用的第三方脚本、样式、图片等子资源自动沿用该页面命中的代理；关闭后子资源按自身域名重新匹配规则。每条规则还可单独设 `subresource: false` 退出继承。
 - **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 全局代理。命中白名单的请求不会被其他规则覆盖。
-- **自动切换（SwitchProfile）**：选项页可查看 / 添加 / 删除 SwitchProfile 的条件规则（域名通配符、URL 通配符、域名正则、URL 正则、关键字、Bypass、IP/CIDR、域名层数、星期、时间段），并可设置默认代理。
-- **其他设置**：启动时使用的代理、切换代理后刷新当前页、图标角标显示代理名。
+- **自动切换（SwitchProfile）**：选项页可查看 / 添加 / 删除 SwitchProfile 的条件规则（域名通配符、URL 通配符、域名正则、URL 正则、关键字、Bypass、IP/CIDR、域名层数、星期、时间段），并可设置默认代理。规则集可整批导入 / 导出：支持 Switchy 行格式（`条件类型 模式 目标代理`）、AutoProxy 与 Omega JSON；导入时校验目标代理存在性，可选严格整批原子拒绝或跳过无效行并报告。
+- **常规设置**：启动时使用的代理、切换代理后刷新当前页、图标角标显示代理名、启用快捷切换（`-enableQuickSwitch`）、在图标菜单显示检查项（`-showInspectMenu`）、新条件添加到底部（`-addConditionsToBottom`）、自定义 CSS 等。
 - **加规则不打断全局**：全新安装默认 `system` 时加第一条站点规则，自动把全局切到 `direct`（不是切到规则的目标代理——那会把所有流量都送进同一代理）；只有命中规则的站点走代理，其余直连。
 - **运行时性能**：白名单匹配结果带容量上限（2048）的 LRU 决策缓存，配置变更或开关切换时自动失效，避免每个请求重复遍历规则与正则。已移除 25 秒 keepAlive 定时器（不再定期唤醒 Service Worker）；内容脚本直接读 `chrome.storage.local`，不再每个页面发消息。
-- **更多代理类型**：PAC 脚本 / PAC URL 代理（选项页编辑，校验 http(s)、拒绝 `file://`）、规则列表代理（Switchy / AutoProxy / Omega 三种格式，可填订阅源 URL、自定义请求头、手动「立即更新」）、虚拟代理等上游 profile 类型。
-- **网络监控与临时规则**：弹窗可进入网络监控页（按标签页查看命中代理的请求，开关 `-monitorWebRequests`）与临时规则页（一次性规则增删）。
-- **同步与备份**：备份页支持 Gist / WebDAV / 内置 `storage.sync` 三后端推送、拉取、冲突强制覆盖与重置；同步状态四态（pristine / sync / conflict / disabled）。
-- **弹窗**：查看当前页命中结果、一键添加站点规则、切换全局代理、进入各子页；固定 368 px 宽，不塌陷。
+- **更多代理类型**：PAC 脚本 / PAC URL 代理（选项页编辑，校验 http(s)、拒绝 `file://`；可下载 `.pac` 文件，勾选「压缩」生成紧凑脚本，文件名 `OmegaProfile_<名称>.pac`）、规则列表代理（Switchy / AutoProxy / Omega 三种格式，可填订阅源 URL、自定义请求头、匹配/默认代理与下载周期，支持手动「立即更新」）、虚拟代理等上游 profile 类型。
+- **网络监控与临时规则**：弹窗可进入网络监控页（按标签页查看命中代理的请求，开关 `-monitorWebRequests`）：11 列（序号、时间、状态、状态码、类型、方法、域名、地址、远端 IP、大小、缓存、情景模式），支持按时间/状态码/大小表头排序、按文本/状态码/类型/方法/缓存/情景模式/域名/IP 过滤、URL 复制与 17 字段详情，并可从详情或请求错误提示里一键「加为规则」。临时规则页支持条件类型与模式、一次性增删与「清空全部」。
+- **同步与备份**：备份页支持 Gist / WebDAV / 内置 `storage.sync` 三后端推送、拉取、冲突强制覆盖与重置；同步状态四态（pristine / sync / conflict / disabled）。错误按 401/403（凭据无效或无权限）、404（资源不存在：Gist ID/文件）、冲突、网络不可达分类显示。内置 `storage.sync` 分支发送 `syncBackendType: 'builtin'` + `useBuiltInSync: true`，但底层仍由 Gist 后端传输，实际可用需填写 Gist ID 与 Token（界面会保留这两个字段）。另支持**在线恢复**：填 http/https 备份地址，10 秒超时下载并校验 JSON，成功前不改动本机配置；以及 PAC 导出/下载。
+- **弹窗**：查看当前页命中结果、快捷切换器（常用情景模式，可键盘操作）、添加站点规则、切换全局代理、进入各子页；支持键盘快捷键与快捷键帮助对话框、请求错误批量添加规则、外部（其他扩展管理的）情景模式保存；固定 368 px 宽，不塌陷。弹窗、网络监控页、临时规则页均已接入自托管 i18n。
 
 ### 位置与信号伪装
 
 - **位置与时区伪装**：设置经纬度、精度、时区偏移后，覆盖 `navigator.geolocation`（含 `watchPosition`）、`navigator.permissions.query`、`Date` 的本地时间 getter/setter、`Date.prototype.getTimezoneOffset`、`Intl.DateTimeFormat` 及其 `resolvedOptions().timeZone`。
-- **作用范围**：全部站点 / 仅白名单 / 白名单以外；站点列表支持 `example.com`、`*.example.com`、`=mail.example.com`。
-- **每站点位置**：一条「站点 | 纬度 | 经度 | 时区偏移 | 精度 | 标签」就为该站点单独设位置（多个站点用逗号）；更具体的规则优先，不匹配的站点仍用主位置。
-- **语言伪装（可选）**：同时改写 `navigator.language` / `navigator.languages`、各 `Intl` 构造器的默认区域与 `resolvedOptions().locale`，以及 `Accept-Language` 请求头（通过 `declarativeNetRequest` 动态规则下发，保证脚本层与网络层一致，不会自相矛盾）。语言来源三种模式：`off`（不改写）、`match`（按伪时区自动匹配，内置静态时区→语言表，不联网；每站点位置的时区参与推断，所以东京与巴黎的站点各自看到 `ja-JP` / `fr-FR`；无法推断时保持浏览器原生）、`custom`（手填语言标签）。`match` 模式不改写 `Accept-Language` 请求头（逐站点请求头不在 DNR 能力内）。
+- **作用范围**：全部站点 / 仅白名单 / 白名单以外；站点列表支持 `example.com`、`*.example.com`、`=mail.example.com`，以及 `geosite:<组名>[@属性]` 站点组与 `list:https://…` 外链列表令牌。语法错误的令牌保存时被拒绝并指出原因；未知的 `geosite` 组名不阻止保存，但会在作用范围下方和保存提示里给出警告。
+- **每站点位置**：可视化编辑器用多 chip 维护站点（普通域名、`geosite:`、`list:` 均可），每个位置可设经纬度、精度、时区偏移或 IANA 时区、标签、是否复用主位置；更具体的规则优先，不匹配的站点仍用主位置。旧的「站点 | 纬度 | 经度 | 时区偏移 | 精度 | 标签」文本格式仍兼容并双向同步。
+- **语言伪装（可选）**：同时改写 `navigator.language` / `navigator.languages`、各 `Intl` 构造器的默认区域与 `resolvedOptions().locale`，以及 `Accept-Language` 请求头（通过 `declarativeNetRequest` 动态规则下发，保证脚本层与网络层一致，不会自相矛盾）。语言来源三种模式：`off`（不改写）、`match`（按伪时区自动匹配，内置静态时区→语言表，不联网；每站点位置的时区参与推断，所以东京与巴黎的站点各自看到 `ja-JP` / `fr-FR`；无法推断时保持浏览器原生）、`custom`（手填语言标签，带候选 datalist 与 BCP-47 校验，非法标签前后端都返回中文错误 `INVALID_LANGUAGE`）。`match` 模式不改写 `Accept-Language` 请求头（逐站点请求头不在 DNR 能力内）；`custom` 模式由后台按标签页会话构造请求头规则并下发。
 - **Worker 内同样伪装**：把时区与语言注入 `Worker` / `SharedWorker` 作用域，避免 worker 里的 `Date` 暴露真实时区。
 - **限制 WebRTC 泄露**：把 `RTCPeerConnection` 的 `iceTransportPolicy` 固定为 `relay`，不暴露 host 候选。
 - **反指纹加固**：被覆盖的函数 `toString()` 返回 `[native code]`，与原生函数无法区分；F1–F8 形状对照（描述符标志、`instanceof`、`[[Prototype]]`、`name`、`getStats` 异步函数形状等），iframe 覆盖继承 iframe 自己的 `Function.prototype` 与其自身的 `Worker`。`Worker` 在设置到达前由中继脚本接管，设置到达后再启动页面代码；DOM 插入的时间文本（偏移 ISO、距当前 ≤10 s）也被改写。
-- **精度与随机化**：精度设置 auto / fixed / range；位置可 `exact` 或 `approximate`（按半径在圆盘内确定性均匀偏移，可设换点节奏 session / hour / day，只注册一次性 `chrome.alarms`，无常驻定时器）。
-- **每站点位置可视化编辑器**：站点多 chip（支持 `geosite:` 站点组、`list:` 链接）、城市搜索（Nominatim，可选）、收藏（最多 50）、每行来源与状态、8 个结构化错误码与告警条；旧的文本协议仍兼容。站点组目录由后台按需下载并缓存（`chrome.alarms` 每周刷新，失败保留旧副本）。
-- **VPN 同步（可选）**：检测出口 IP 与归属地后自动写入位置（4 个 IP echo 顺序 failover、4 个 geo 服务、三层缓存、九步闸门），需授予可选权限 `idle`；关闭即清缓存。
+- **精度与随机化**：选项页「精度与随机化」卡片提供三组控件——位置精度 `off / 100m / 200m / 500m / 1km / 2km / 5km / 10km`（写入 `locationPrecision`，近似时按半径在圆盘内确定性均匀偏移）；换点节拍 `never / session / hour / day`（`precisionCadence`，只注册一次性 `chrome.alarms`，无常驻定时器）；上报精度 `auto / fixed / range`（`accuracySetting`：自动按位置与设备类型推断，或固定 1–10000 米，或给出最小/最大范围）。主位置与每站点位置的默认 accuracy 统一为 45 米。摘要行实时显示当前选择。配置变化后后台 `GeoSpoofFanout` 向已打开的标签页广播热更新（无需重装扩展；页面内已经执行过的早期脚本仍需刷新才重新注入）。
+- **每站点位置可视化编辑器**：城市搜索（Nominatim，按需启用）、收藏（最多 50）、每行来源与状态、筛选（全部/生效中/部分生效/未使用）、8 个结构化错误码与告警条；站点组目录由后台按需下载并缓存（`chrome.alarms` 每周刷新，失败保留旧副本）；外链 `list:https://…` 列表同样按需下载并缓存（24 小时 TTL、失败保留旧副本并冷却 5 分钟）。
+- **VPN 同步（可选）**：检测出口 IP 与归属地后自动写入位置（4 个 IP echo 顺序 failover、4 个 geo 服务、三层缓存、九步闸门），需授予可选权限 `idle`；关闭即清缓存。所有可能外发的端点在「关于 → 外发请求清单」逐项列明当前状态（按需启用 / 默认关闭 / 未使用），包括 `cdn.geospoof.com/geo-tz/` 当前**未使用**（时区由内置 IANA 表与 Intl 解析，不请求该域）。
 - **引擎级时区（实验，Chrome）**：通过 `debugger` 权限给标签页下发 `Emulation.setTimezoneOverride`，让引擎层时区也一致；只覆盖时区，位置与语言仍由注入层负责。开启期间浏览器顶部会显示调试提示条。
-- **界面语言**：`uiLanguage` 支持 13 个语言标签（`de en es fr id ja nl pt_BR ru sv vi zh_CN zh_TW`，中文按 script / 地区归一）；随包提供 `zh_CN` 与 `en` 两套字典，其余回退到英文/中文；默认跟随中文。
+- **界面语言**：随包提供 `简体中文 (zh_CN)` 与 `English (en)` 两套完整词典；`uiLanguage` 可选跟随浏览器 / 简体中文 / English，中文各变体（zh-TW、zh-HK、zh-Hant 等）统一归到 `zh_CN`，其他无字典语言回退到中文。选项页、弹窗、网络监控页、临时规则页共用同一词典；动态生成的部分提示仍为中文（已知限制）。
 
 ### 其他
 
@@ -86,6 +87,7 @@ npm run e2e:langmap  # 11 项检查：语言 match 模式，两站点按各自�
 npm run e2e:debugger # 5 项检查：引擎级时区（debugger 权限 / 授权降级）
 npm run e2e:precision # 6 项检查：精度与位置随机化（同种子同结果、均匀性）
 npm run e2e:badge    # 15 项检查：工具栏角标状态机（代理异常 / 检查菜单 / 命中结果 / 错误计数 / 颜色）
+npm run e2e:rulelist # 20 项检查：选项页真实点击——新建代理 proxyDNS、__ 保留名拒绝、常规开关、精度卡片回读、非法语言拒绝、关于页外发清单/边界计数、删除代理
 npm run e2e:shots    # 输出 options / popup 多宽度截图到 tools/e2e/shots/
 npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固定
 ```
@@ -114,17 +116,18 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 2. 打开 `chrome://extensions`，右上角开启「开发者模式」。
 3. 点「加载已解压的扩展程序」，选择解压后的目录（内含 `manifest.json` 的那一层）。
 
-首次使用需要三步，缺一步规则都不会生效：
+首次使用四步（前两步必做，后两步按需）：
 
 1. 点扩展图标 →「管理全部站点代理」进入选项页。
 2. 在「代理服务器」里填自己的代理地址（本机 v2ray / Clash / SS 客户端如 `127.0.0.1:10809`，或远程代理），保存。
-3. 在「全局代理」里选刚建的代理。**全新安装默认是 `system`，此时代理控制权交还浏览器，PAC 不会写入，站点规则全部失效**；选项页会直接给出这条提示。
-4. 之后在「添加规则」里填站点、选目标代理即可。
+3. 在「站点规则」里填站点、选目标代理并保存。**全新安装默认全局是 `system`，此时 PAC 不会写入、站点规则不生效**；保存第一条规则时后台会自动把全局切到 `direct`（只让命中站点走该规则的代理，其余直连），选项页的全局下拉与提示会同步刷新。也可以随时在「常规 → 全局代理」手动选择：选具体代理表示未命中站点也走它，选 `direct` 表示未命中直连，选 `system` 会把代理控制权交还浏览器并使站点规则失效（界面会直接提示）。
+4. 可选：在「位置与时区」「信号伪装」里配置并保存伪装；在「备份与迁移」里配置同步或在线恢复。保存后刷新已打开的网页。
 
 - 桌面 Chrome / Chromium：按上面步骤加载 `dist-chrome/`。
 - 手机端：Chrome for Android 官方版目前不提供扩展安装入口；`com.chrome.dev`（Chrome Dev）是否可用取决于该版本是否开启扩展支持。若设置或 `chrome://extensions` 出现扩展入口，可把 `dist-chrome/` 目录导入；若没有入口，需要换用支持 Chrome 扩展的 Chromium 分支（如 Kiwi、Edge Canary 等）。
 - Chrome 版站点规则写入 `chrome.proxy.settings` 的 PAC：命中站点走规则指定的 profile，其他站点回退全局代理。由于 Chrome 没有 `proxy.onRequest`，第三方子资源继承不会像 Firefox 那样逐请求生效；需要覆盖第三方资源域名时请把对应域名也加入站点规则。
-- 权限：`proxy`、`tabs`、`alarms`、`storage`、`unlimitedStorage`、`webRequest`、`contextMenus`、`webRequestAuthProvider`、`declarativeNetRequest`（改写 `Accept-Language`）、`debugger`（引擎级时区，实验，默认关闭，可在 `chrome://extensions` 本扩展详情里撤销）；可选权限 `webNavigation`、`idle`（VPN 同步的活动触发，未授权时降级）。不使用任何常驻 `setInterval`，仅用 `chrome.alarms` 做站点组每周刷新与一次性的精度换点。
+- 权限：`proxy`、`tabs`、`alarms`、`storage`、`unlimitedStorage`、`webRequest`、`contextMenus`、`webRequestAuthProvider`、`declarativeNetRequest`（改写 `Accept-Language`）、`debugger`（引擎级时区，实验，默认关闭，可在 `chrome://extensions` 本扩展详情里撤销）、`privacy`（WebRTC 网络层策略 `chrome.privacy.network.webRTCIPHandlingPolicy`，仅在开启「限制 WebRTC」时写入 `disable_non_proxied_udp`，关闭即清除）；可选权限 `webNavigation`、`idle`（VPN 同步的活动触发，未授权时降级）。不使用任何常驻 `setInterval`，仅用 `chrome.alarms` 做站点组每周刷新与一次性的精度换点（`web_request_monitor.coffee` 的 1 秒 `setInterval` 只在用户打开网络监控时运行，关闭即停止）。
+- **从旧版升级**：`debugger` 与 `privacy` 是必需权限，Chrome 在扩展更新后可能提示新增权限并要求确认/重新启用；这是浏览器对新增必需权限的标准行为，确认后即可继续使用。若不想授予 `privacy`，可自行从 manifest 移除该项（WebRTC 网络层策略会静默降级，注入层限制仍可用）。
 - Chrome 的 PAC 是**静态写入**的，没有逐请求回调，因此实现上有两处必须特别注意（已修复并有回归测试）：
   - 当站点白名单有效时，即使当前 profile 是 `DirectProfile` 或 `FixedProfile`，也必须改走 `pac_script` 模式。直接下发 `mode: 'direct'` / `mode: 'fixed_servers'` 会让规则被静默忽略——这两种模式只能表达「全部直连 / 全部走代理」，无法按站点分流。
   - `siteProxyRules` / `siteProxyEnabled` / `siteProxySubresourceEnabled` 不是 profile key，改动它们不会触发上游 `_setOptions` 的 profile 变更逻辑。已显式监听这三个 key，变化后重新下发 PAC，否则新增规则要等切换 profile 才生效。
@@ -161,7 +164,8 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 - `build/`：构建脚本（`build.js`）、PO 转 messages.json（`locales.js`）、产物校验（`validate.js`）。
 - `vendor/zero-dependencies/`：构建所需的第三方库副本。
 - `test/`：mocha 单元/集成测试与 jsdom UI 测试。
-- `tools/e2e/`：真实 Chrome 的 E2E 驱动（`run.js`）、本地站点与代理（`server.js`、`proxy.js`）、截图脚本（`shots.js`）。
+- `tools/e2e/`：真实 Chrome 的 E2E 驱动（`run.js`）、本地站点与代理（`server.js`、`proxy.js`）、截图脚本（`shots.js`）及各功能流程脚本（`spoof-flow.js`、`fresh-install.js`、`rulelist-flow.js`、`badge-flow.js` 等）。
+- `docs/`：上游功能审计（`docs/audit/`）、完整开发方案（`FEATURE_PLAN_FULL.md`）与剩余差距收口计划（`REMAINING_PLAN.md`）。
 - `dist/`：Firefox 构建产物。
 - `dist-chrome/`：Chrome MV3 构建产物。
 
@@ -178,6 +182,8 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
   - 选项页规则搜索、全量配置导入导出与左侧导航布局。
   - 自包含弹窗/选项页与 PO→messages.json 本地化转换。
   - jsdom UI 测试、构建校验与可复现的构建依赖。
+  - 位置伪装（GeoSpoof 行为对齐的独立实现）：Geolocation / Date / Intl / 语言 / Worker / WebRTC / 反指纹 / DOM 插入时间、每站点位置、精度与随机化、站点组与 list 链接、城市搜索、VPN 同步、引擎级时区（debugger）。
+  - 剩余差距收口批次：自动切换规则集导入导出、按协议凭据与删除引用保护/取代、PAC 下载与在线恢复、同步 builtin 参数与错误分类、精度卡片与 accuracy 三态、令牌与语言校验、网络监控 11 列与临时规则增强、弹窗快捷切换/快捷键/请求错误批量加规则、GeoSpoof 热更新广播、自托管 i18n（zh_CN / en，四个页面接入）。
 
 ## 许可
 

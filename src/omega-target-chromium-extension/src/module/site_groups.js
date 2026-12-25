@@ -66,6 +66,8 @@ const FEATURED_SITE_GROUPS = [
 
 const MESSAGE_METHODS = [
   'geoSpoofEvaluateScope',
+  /* E 包（t10）：内容脚本一次批量解析作用域/站点位置里的 geosite:/list: 令牌。 */
+  'geoSpoofResolveScope',
   'geoSpoofSiteGroupsMatch',
   'geoSpoofSiteGroupsStatus',
   'geoSpoofSiteGroupsRefresh',
@@ -828,6 +830,91 @@ class SiteGroupsManager {
     };
   }
 
+  /* E 包（t10）：内容脚本专用批量令牌解析。与 evaluateScope 共用组缓存/列表缓存与懒下载，
+     但不短路：逐个令牌返回 {token, kind, matched, entries, unavailable, error}。
+     - entries：geosite 为属性过滤后组条目数（compiled.size），list 为列表条目数（用于站点位置优先级：条目少者优先）；
+     - 未知组/下载失败/语法非法/空组 → matched:false, unavailable:true, error，不回抛（内容脚本记 unknownToken）；
+     - geoSpoofEvaluateScope 的返回形状保持不变（{result:{inScope}}），供旧调用方/测试。 */
+  async resolveScopeTokens(tokens, target) {
+    await this.load();
+    const list = Array.isArray(tokens) ? tokens : [];
+    let url = '';
+    let hostname = '';
+    if (typeof target === 'string' && target.trim()) {
+      const raw = target.trim();
+      try {
+        const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : 'http://' + raw + '/');
+        if (u.protocol === 'http:' || u.protocol === 'https:') { url = u.href; hostname = u.hostname; }
+      } catch (e) { url = ''; hostname = ''; }
+    }
+    const out = [];
+    const seen = Object.create(null);
+    for (const raw of list) {
+      if (typeof raw !== 'string') continue;
+      const text = raw.trim();
+      if (!text) continue;
+      /* geosite 组名/属性规范为小写：按规范令牌去重（geosite:OpenAI 与 geosite:openai 同一条）。 */
+      const dedupeKey = /^geosite:/i.test(text) ? 'geosite:' + text.slice(8).toLowerCase() : text;
+      if (seen[dedupeKey]) continue;
+      seen[dedupeKey] = true;
+      const isListToken = /^list:/i.test(text);
+      const looksLikeUrl = /^https?:\/\//i.test(text);
+      const parsedList = isListToken || looksLikeUrl ? ListParser.parseListLink(text) : null;
+      if (isListToken || (parsedList && parsedList.ok)) {
+        this._used = true;
+        if (!parsedList || !parsedList.ok) {
+          out.push({ token: text, kind: 'list', matched: false, entries: 0, unavailable: true,
+            error: (parsedList && (parsedList.error || parsedList.code)) || 'LINK_INVALID', reason: (parsedList && parsedList.reason) || null });
+          continue;
+        }
+        const linkToken = parsedList.link || parsedList.token || ('list:' + parsedList.url);
+        if (!hostname) {
+          out.push({ token: linkToken, kind: 'list', matched: false, entries: 0, unavailable: false, error: null });
+          continue;
+        }
+        const r = await this._listLinks.match(hostname, parsedList.link || linkToken);
+        const unavailable = r.unavailable === true;
+        const entries = typeof r.count === 'number' && isFinite(r.count) ? r.count : 0;
+        out.push({
+          token: linkToken, kind: 'list', matched: r.matched === true && !unavailable, entries,
+          unavailable, error: unavailable ? (r.error || r.lastError || 'LINK_UNAVAILABLE') : null,
+        });
+        continue;
+      }
+      if (/^geosite:/i.test(text)) {
+        this._used = true;
+        const norm = 'geosite:' + text.slice(8).toLowerCase();
+        const parsed = Parser.parseGeositeToken(norm);
+        if (!parsed.ok) {
+          out.push({ token: norm, kind: 'geosite', matched: false, entries: 0, unavailable: true, error: parsed.error || 'INVALID_TOKEN' });
+          continue;
+        }
+        let compiled = this._compiled.get(parsed.token);
+        if (!compiled) {
+          const data = await this.ensureGroupData(parsed.name);
+          if (!data) {
+            out.push({ token: parsed.token, kind: 'geosite', matched: false, entries: 0, unavailable: true, error: 'GROUP_UNAVAILABLE' });
+            continue;
+          }
+          compiled = Parser.compileDomainList(Parser.resolveDomainList(data, parsed.attrs));
+          if (!compiled) compiled = Parser.compileDomainList([]);
+          this._compiled.set(parsed.token, compiled);
+        }
+        const entries = compiled.size || 0;
+        if (!entries) {
+          out.push({ token: parsed.token, kind: 'geosite', matched: false, entries: 0, unavailable: true, error: 'GROUP_EMPTY' });
+          continue;
+        }
+        const matched = !!hostname && Parser.matchesDomainList(hostname, compiled);
+        out.push({ token: parsed.token, kind: 'geosite', matched, entries, unavailable: false, error: null });
+        continue;
+      }
+      /* 防御性支持普通模式（内容脚本只发送令牌，不发送普通模式）。 */
+      out.push({ token: text, kind: 'pattern', matched: !!(url && geoHostMatches(text, url)), entries: 1, unavailable: false, error: null });
+    }
+    return { tokens: out, url, hostname };
+  }
+
   /* 单个 geosite token 对 hostname 求值（供 UI 提示/测试；后台内部使用同一数据）。 */
   async matchToken(hostname, token) {
     await this.load();
@@ -876,6 +963,10 @@ class SiteGroupsManager {
         const r = await this.evaluateScope(geo || {}, request.url || request.hostname || '');
         /* 页面只收「是否在范围」。 */
         return { result: { inScope: r.inScope === true } };
+      }
+      case 'geoSpoofResolveScope': {
+        const r = await this.resolveScopeTokens(request.tokens || request.scopeList || [], request.url || request.hostname || '');
+        return { result: r };
       }
       case 'geoSpoofSiteGroupsMatch': {
         const r = await this.matchToken(request.hostname || request.host || '', request.token || '');

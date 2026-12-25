@@ -353,6 +353,67 @@
     gap: 8px;
   }
   .footer-actions { display: flex; gap: 14px; flex-wrap: wrap; }
+
+  /* C1：全局情景模式切换列表（点击即 applyProfile） */
+  .switcher { margin: 2px 0 4px; }
+  .switcher .section-head { margin-top: 6px; align-items: center; }
+  .profile-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .profile-item {
+    display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+    padding: 6px 11px; border-radius: 999px; font-size: 12.5px;
+  }
+  .profile-item .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--fg-tertiary); }
+  .profile-item .profile-name { overflow-wrap: anywhere; }
+  .profile-item.active { border-color: var(--blue); background: rgba(0, 122, 255, .14); color: var(--blue); font-weight: 600; }
+  .profile-item.effective { border-style: dashed; border-color: var(--blue); }
+  .profile-empty { margin: 0; }
+
+  /* C1：键盘快捷键帮助层（固定 332px，不用 vw） */
+  dialog.keyboard-help {
+    width: 332px; max-width: 332px; margin: auto; padding: 16px 18px;
+    border: 1px solid var(--card-border); border-radius: 16px;
+    background: var(--bg); color: var(--fg); box-shadow: var(--shadow); font: inherit;
+  }
+  dialog.keyboard-help::backdrop { background: rgba(0, 0, 0, .32); }
+  .help-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .help-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .help-list { display: grid; grid-template-columns: auto 1fr; gap: 7px 12px; margin: 0; align-items: center; font-size: 12.5px; }
+  .help-list dt { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+  .help-list dd { margin: 0; color: var(--fg-secondary); }
+  kbd {
+    display: inline-block; min-width: 20px; padding: 0 5px;
+    border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px;
+    background: var(--bg-elev); font: 11px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    text-align: center;
+  }
+
+  /* C1：自动切换条件类型 / 子域层级 / 词条帮助 */
+  .condition-seed { display: flex; align-items: flex-end; gap: 8px; }
+  .condition-seed .field { flex: 1 1 auto; min-width: 0; }
+  .condition-seed #subdomain-level {
+    flex: none; height: 38px; max-width: 100%; margin-bottom: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .condition-help-panel {
+    margin: 0 0 10px; padding: 10px 12px; border-radius: 10px;
+    background: var(--fill-soft); font-size: 12px; color: var(--fg-secondary); line-height: 1.55;
+  }
+
+  /* C1：加载失败资源多选 + 批量目标 */
+  .domain-row .domain-check { margin: 0; flex: none; width: 15px; height: 15px; accent-color: var(--blue); }
+  .request-error-target { margin: 8px 0 6px; }
+  .request-error-target .field { margin-bottom: 8px; }
+  .request-error-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* C1：外部情景模式命名保存 */
+  .external input.external-name {
+    width: 140px; height: 30px; padding: 0 9px; font-size: 12.5px; flex: 1 1 120px;
+  }
+  .external-actions { margin-top: 8px; }
+  .external-actions button { width: auto; height: auto; padding: 6px 12px; font-size: 12.5px; }
+  .external .external-save-hint { margin: 6px 0 0; }
+
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -362,6 +423,15 @@
     <p><span id="site-host" class="host">读取中…</span><span id="site-path" class="path"></span></p>
   </header>
   <main>
+    <!-- C1：全局情景模式切换列表（内置 + 自定义；点击即切换全局代理） -->
+    <section id="profile-switcher" class="switcher" hidden>
+      <div class="section-head">
+        <h2 id="profile-switcher-heading" data-i18n="popup_profilesHeading">情景模式</h2>
+        <button id="open-keyboard-help" class="link subtle" type="button" data-i18n="popup_keyboardHelp" aria-haspopup="dialog">快捷键</button>
+      </div>
+      <div id="profile-list" class="profile-list" role="group" aria-labelledby="profile-switcher-heading"></div>
+      <p id="profile-empty" class="empty muted profile-empty" data-i18n="popup_profilesEmpty" hidden>没有可切换的情景模式。</p>
+    </section>
     <!-- P1-ZO-08：proxyNotControllable 提示条（仅状态存在时显示） -->
     <section id="not-controllable" class="banner" role="alert" hidden>
       <p id="not-controllable-text" class="banner-text"></p>
@@ -377,9 +447,13 @@
     <section id="external-profile" class="notice external" hidden>
       <div class="external-head">
         <span id="external-profile-label" class="external-label"></span>
-        <strong id="external-profile-name" class="external-name"></strong>
+        <input id="external-profile-name" class="external-name" type="text" autocomplete="off" spellcheck="false" maxlength="80" data-i18n-placeholder="popup_externalNamePlaceholder" placeholder="情景模式名称">
       </div>
       <p class="hint" data-i18n="popup_externalHint">当前代理设置由外部程序或扩展控制，未保存在 ZeroOmega 的情景模式中。</p>
+      <div class="external-actions">
+        <button id="save-external-profile" class="secondary" type="button" data-i18n="popup_externalSave">保存为情景模式</button>
+      </div>
+      <p id="external-save-hint" class="hint warn external-save-hint" hidden></p>
     </section>
     <!-- P1-ZO-10：加载失败资源提示（仅 http(s) 页面且存在失败请求时显示） -->
     <section id="request-error" class="banner request-error" role="alert" hidden>
@@ -389,6 +463,15 @@
       <p id="request-error-help" class="hint"></p>
       <p id="request-error-add" class="hint"></p>
       <ul id="request-error-domains" class="domains" hidden></ul>
+      <div id="request-error-batch" class="request-error-target" hidden>
+        <label class="field" for="request-error-target"><span data-i18n="popup_requestErrorTargetLabel">目标情景模式</span>
+          <div class="select"><select id="request-error-target"></select></div>
+        </label>
+        <div class="request-error-actions">
+          <button id="request-error-add-selected" class="secondary" type="button" data-i18n="popup_requestErrorAddSelected">将所选域名加入自动切换</button>
+          <span id="request-error-selected-count" class="muted"></span>
+        </div>
+      </div>
       <p id="request-error-cannot" class="hint warn" hidden></p>
       <button id="configure-monitor" class="link" type="button"></button>
     </section>
@@ -432,10 +515,23 @@
     <!-- P1-ZO-09：加入自动切换（仅 http(s) 页面显示） -->
     <section id="auto-switch" class="card" hidden>
       <div class="card-head" data-i18n="popup_autoSwitchHeading">加入自动切换</div>
+      <div class="condition-seed">
+        <label class="field" for="condition-type"><span data-i18n="popup_conditionTypeLabel">条件类型</span>
+          <div class="select"><select id="condition-type">
+            <option value="HostWildcardCondition" data-i18n="condition_HostWildcardCondition">域名通配符</option>
+            <option value="UrlWildcardCondition" data-i18n="condition_UrlWildcardCondition">网址通配符</option>
+            <option value="KeywordCondition" data-i18n="condition_KeywordCondition">关键字</option>
+            <option value="HostRegexCondition" data-i18n="condition_HostRegexCondition">域名正则</option>
+          </select></div>
+        </label>
+        <button id="subdomain-level" class="small" type="button" data-i18n-title="popup_subdomainLevelHint" data-i18n-aria-label="popup_subdomainLevelHint" title="切换子域层级">*.example.com</button>
+      </div>
+      <p class="hint"><span data-i18n="popup_autoSwitchHintBefore">将当前站点（</span><code id="condition-pattern">*.example.com</code><span data-i18n="popup_autoSwitchHintAfter">）加入当前自动切换情景模式的规则。</span></p>
+      <p class="hint"><button id="condition-help" class="link subtle" type="button" aria-expanded="false" aria-controls="condition-help-panel" data-i18n="popup_conditionHelp">条件帮助</button></p>
+      <p id="condition-help-panel" class="condition-help-panel" role="note" hidden></p>
       <label class="field" for="add-condition-target"><span data-i18n="popup_targetProfile">目标情景模式</span>
         <div class="select"><select id="add-condition-target"></select></div>
       </label>
-      <p class="hint"><span data-i18n="popup_autoSwitchHintBefore">将当前站点（</span><code id="condition-pattern">*.example.com</code><span data-i18n="popup_autoSwitchHintAfter">）加入当前自动切换情景模式的规则。</span></p>
       <button id="add-condition" class="secondary" type="button" data-i18n="popup_addConditionButton">加入自动切换</button>
       <p id="add-condition-hint" class="hint warn" hidden></p>
     </section>
@@ -449,10 +545,19 @@
       <button id="reload-extension" class="link subtle" type="button" data-i18n="popup_reloadExtension">重启插件</button>
     </div>
   </footer>
+  <!-- C1：键盘快捷键帮助层（内容由 popup_keys.js 的同一张表渲染，Esc 或 ? 切换） -->
+  <dialog id="keyboard-help" class="keyboard-help" aria-labelledby="keyboard-help-title">
+    <div class="help-head">
+      <h2 id="keyboard-help-title" data-i18n="popup_keyboardHelpTitle">键盘快捷键</h2>
+      <button id="keyboard-help-close" class="link" type="button" data-i18n="popup_keyboardHelpClose">关闭</button>
+    </div>
+    <dl id="keyboard-help-list" class="help-list"></dl>
+  </dialog>
   <!-- OmegaDebug 复用右键菜单函数所需的全局依赖（导出日志 / 反馈问题） -->
   <script src="../lib/zero-dependencies/idb-keyval/idb-keyval.js"></script>
   <script src="../js/omega_debug.js"></script>
   <script src="js/i18n.js"></script>
+  <script src="js/popup_keys.js"></script>
   <script src="js/popup.js"></script>
 </body>
 </html>

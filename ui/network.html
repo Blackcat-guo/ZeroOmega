@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>网络监视器</title>
+<title data-i18n="network_title">网络监视器</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -119,6 +119,51 @@
   .status.done { background: rgba(52, 199, 89, .16); color: var(--green); }
   .status.error { background: rgba(255, 59, 48, .14); color: var(--red); }
   .empty { margin: 10px 0 0; color: var(--fg-tertiary); font-size: 12.5px; }
+
+  /* C2（t15）：工具条过滤、可排序表头、URL 复制、详情面板 */
+  .filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+  .filters input[type="search"], .filters input[type="text"] {
+    flex: 1 1 220px; min-width: 180px; font: inherit; font-size: 12.5px; padding: 6px 10px;
+    border: 1px solid var(--line); border-radius: 9px; background: var(--bg-elev); color: var(--fg);
+  }
+  .filters input:focus-visible, thead input:focus-visible { outline: 3px solid rgba(0, 122, 255, .35); outline-offset: 1px; }
+  .copy-status { font-size: 12px; color: var(--fg-secondary); min-height: 16px; }
+  .copy-status[data-tone="ok"] { color: var(--green); }
+  .copy-status[data-tone="err"] { color: var(--red); }
+  thead tr.filter-row th { padding: 6px 6px 7px; background: var(--fill-soft); vertical-align: top; }
+  thead tr.filter-row input {
+    width: 100%; min-width: 52px; font: inherit; font-size: 11.5px; padding: 3px 6px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--bg-elev); color: var(--fg);
+  }
+  th.sortable { cursor: pointer; -webkit-user-select: none; user-select: none; }
+  th.sortable:hover { color: var(--fg); }
+  th.sortable .sort-arrow { display: inline-block; margin-left: 3px; font-size: 10px; color: var(--fg-tertiary); }
+  th.sorted { color: var(--blue); }
+  th.sorted .sort-arrow { color: var(--blue); }
+  tbody tr.request-row { cursor: pointer; }
+  tbody tr.request-row.selected { background: rgba(0, 122, 255, .10); }
+  td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td.time .seq { display: inline-block; min-width: 30px; color: var(--fg-tertiary); }
+  td.time .clock { display: inline-block; color: var(--fg-secondary); }
+  td.status-code, td.size, td.cache { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td.ip { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--fg-secondary); }
+  td.url-cell { overflow-wrap: anywhere; color: var(--fg-secondary); min-width: 220px; }
+  td.url-cell .url { color: var(--fg-secondary); }
+  td.url-cell .copy-url { margin-left: 6px; border: 0; background: none; color: var(--blue); padding: 0; font: inherit; font-size: 11.5px; cursor: pointer; }
+  td.url-cell .copy-url:hover { text-decoration: underline; }
+  .detail-card { border-color: rgba(0, 122, 255, .32); }
+  .detail-card .card-head { gap: 8px; }
+  .detail-card .card-head .link { border: 0; background: none; color: var(--blue); padding: 0; font: inherit; font-size: 12.5px; cursor: pointer; }
+  .detail-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0 0 12px; font-size: 12.5px; }
+  .detail-list dt { color: var(--fg-secondary); white-space: nowrap; }
+  .detail-list dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; }
+  .detail-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .detail-actions button { font: inherit; font-size: 12.5px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-elev); color: var(--fg); padding: 5px 11px; cursor: pointer; }
+  .detail-actions button:disabled { opacity: .45; cursor: default; }
+  .detail-actions .add-rule-status { font-size: 12px; color: var(--fg-secondary); }
+  .detail-actions .add-rule-status[data-tone="ok"] { color: var(--green); }
+  .detail-actions .add-rule-status[data-tone="err"] { color: var(--red); }
+  .tab-select { font: inherit; font-size: 12.5px; padding: 4px 8px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg-elev); color: var(--fg); }
   [hidden] { display: none !important; }
   @media (max-width: 560px) {
     .wrap { padding: 18px 12px 30px; }
@@ -129,30 +174,31 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>网络监视器</h1>
-    <p>查看当前标签页的网络请求，并快速定位加载失败的资源。</p>
+    <h1 data-i18n="network_title">网络监视器</h1>
+    <p data-i18n="network_subtitle">查看当前标签页的网络请求，并快速定位加载失败的资源。</p>
   </header>
   <main>
     <section class="card">
       <label class="switch">
         <input type="checkbox" id="monitor-toggle" checked>
         <span class="track" aria-hidden="true"></span>
-        <span class="switch-text">启用网络检测
-          <span class="switch-sub">关闭后会停止收集请求并释放网络监视器，直到再次开启。</span>
+        <span class="switch-text"><span data-i18n="network_toggleLabel">启用网络检测</span>
+          <span class="switch-sub" data-i18n="network_toggleHint">关闭后会停止收集请求并释放网络监视器，直到再次开启。</span>
         </span>
       </label>
       <div class="toolbar">
-        <span id="tab-label" class="muted">当前标签页</span>
+        <span id="tab-label" class="muted" data-i18n="network_currentTab">当前标签页</span>
+        <span id="tab-selector-wrap" class="tab-select" hidden><label for="tab-selector" class="muted" data-i18n="network_selectTab">切换标签页</label> <select id="tab-selector" class="tab-select" aria-label="选择要查看的标签页" data-i18n-aria-label="network_selectTabAria"></select></span>
         <span id="conn-status" class="conn">正在连接…</span>
       </div>
     </section>
 
     <section class="card">
       <div class="stats">
-        <div class="stat"><span class="stat-label">请求总数</span><span id="stat-total" class="stat-value">0</span></div>
-        <div class="stat ongoing"><span class="stat-label">进行中</span><span id="stat-ongoing" class="stat-value">0</span></div>
-        <div class="stat done"><span class="stat-label">已完成</span><span id="stat-done" class="stat-value">0</span></div>
-        <div class="stat error"><span class="stat-label">失败</span><span id="stat-error" class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label" data-i18n="network_statTotal">请求总数</span><span id="stat-total" class="stat-value">0</span></div>
+        <div class="stat ongoing"><span class="stat-label" data-i18n="network_statOngoing">进行中</span><span id="stat-ongoing" class="stat-value">0</span></div>
+        <div class="stat done"><span class="stat-label" data-i18n="network_statDone">已完成</span><span id="stat-done" class="stat-value">0</span></div>
+        <div class="stat error"><span class="stat-label" data-i18n="network_statError">失败</span><span id="stat-error" class="stat-value">0</span></div>
       </div>
     </section>
 
@@ -160,23 +206,68 @@
       <div class="card-head"><span id="error-heading">加载失败的资源列表</span><span id="error-count" class="muted"></span></div>
       <p id="error-summary" class="hint warn"></p>
       <ul id="error-list" class="error-list"></ul>
-      <p class="hint">这些问题通常来自网络、代理服务器或网站本身。可回到弹窗把这些域名加入自动切换条件。</p>
+      <p class="hint" data-i18n="network_errorHint">这些问题通常来自网络、代理服务器或网站本身。可回到弹窗把这些域名加入自动切换条件。</p>
     </section>
 
     <section class="card">
-      <div class="card-head"><span>请求列表</span><span id="request-count" class="muted"></span></div>
+      <div class="card-head"><span data-i18n="network_requestList">请求列表</span><span id="request-count" class="muted"></span></div>
+      <div class="filters">
+        <input id="col-filter-text" type="search" autocomplete="off" spellcheck="false" placeholder="搜索地址 / 域名 / 类型 / 方法 / 状态码…" aria-label="搜索请求" data-i18n-placeholder="network_searchPlaceholder" data-i18n-aria-label="network_searchAria">
+        <button id="clear-filters" type="button" class="link" style="border:0;background:none;color:var(--blue);font:inherit;font-size:12.5px;cursor:pointer;padding:0;" data-i18n="network_clearFilters">清除过滤</button>
+        <span id="copy-status" class="copy-status" role="status" aria-live="polite"></span>
+      </div>
       <div class="table-wrap">
         <table id="requests-table">
           <thead>
-            <tr><th>状态</th><th>类型</th><th>域名</th><th>地址</th><th>情景模式</th></tr>
+            <tr>
+              <th data-key="time" class="sortable" aria-sort="descending" title="按时间排序" data-i18n-title="network_sortByTime"><span data-i18n="network_colTime">序号 / 时间</span> <span class="sort-arrow" aria-hidden="true">▼</span></th>
+              <th data-i18n="network_colStatus">状态</th>
+              <th data-key="statusCode" class="sortable" aria-sort="none" title="按状态码排序" data-i18n-title="network_sortByStatusCode"><span data-i18n="network_colStatusCode">状态码</span> <span class="sort-arrow" aria-hidden="true">↕</span></th>
+              <th data-i18n="network_colType">类型</th>
+              <th data-i18n="network_colMethod">方法</th>
+              <th data-i18n="network_colHost">域名</th>
+              <th data-i18n="network_colUrl">地址</th>
+              <th data-i18n="network_colIp">远端 IP</th>
+              <th data-key="size" class="sortable" aria-sort="none" title="按大小排序" data-i18n-title="network_sortBySize"><span data-i18n="network_colSize">大小</span> <span class="sort-arrow" aria-hidden="true">↕</span></th>
+              <th data-i18n="network_colCache">缓存</th>
+              <th data-i18n="network_colProfile">情景模式</th>
+            </tr>
+            <tr class="filter-row">
+              <th></th>
+              <th></th>
+              <th><input id="col-filter-statusCode" type="text" inputmode="numeric" autocomplete="off" placeholder="状态码" aria-label="按状态码过滤" data-i18n-placeholder="network_colStatusCode" data-i18n-aria-label="network_filterStatusCodeAria"></th>
+              <th><input id="col-filter-type" type="text" autocomplete="off" placeholder="类型" aria-label="按类型过滤" data-i18n-placeholder="network_colType" data-i18n-aria-label="network_filterTypeAria"></th>
+              <th><input id="col-filter-method" type="text" autocomplete="off" placeholder="方法" aria-label="按方法过滤" data-i18n-placeholder="network_colMethod" data-i18n-aria-label="network_filterMethodAria"></th>
+              <th><input id="col-filter-host" type="text" autocomplete="off" placeholder="域名" aria-label="按域名过滤" data-i18n-placeholder="network_colHost" data-i18n-aria-label="network_filterHostAria"></th>
+              <th></th>
+              <th><input id="col-filter-ip" type="text" autocomplete="off" placeholder="IP" aria-label="按远端 IP 过滤" data-i18n-placeholder="network_ipPlaceholder" data-i18n-aria-label="network_filterIpAria"></th>
+              <th></th>
+              <th><input id="col-filter-cache" type="text" autocomplete="off" placeholder="缓存" aria-label="按缓存过滤" data-i18n-placeholder="network_colCache" data-i18n-aria-label="network_filterCacheAria"></th>
+              <th><input id="col-filter-profile" type="text" autocomplete="off" placeholder="情景模式" aria-label="按情景模式过滤" data-i18n-placeholder="network_colProfile" data-i18n-aria-label="network_filterProfileAria"></th>
+            </tr>
           </thead>
           <tbody id="requests-body"></tbody>
         </table>
       </div>
       <p id="requests-empty" class="empty">暂无请求。打开或刷新标签页后，这里会显示该标签页的网络请求。</p>
     </section>
+
+    <section id="request-detail" class="card detail-card" hidden>
+      <div class="card-head">
+        <span id="detail-title" data-i18n="network_detailTitle">请求详情</span>
+        <button id="detail-close" type="button" data-i18n="network_detailClose">关闭</button>
+      </div>
+      <dl id="detail-list" class="detail-list"></dl>
+      <div class="detail-actions">
+        <button id="detail-copy-url" type="button" data-i18n="network_detailCopyUrl">复制地址</button>
+        <button id="detail-add-rule" type="button" title="把该域名加入当前自动切换情景模式" data-i18n="network_detailAddRule" data-i18n-title="network_detailAddRuleTitle">加为规则</button>
+        <span id="detail-add-rule-status" class="add-rule-status" role="status" aria-live="polite"></span>
+      </div>
+    </section>
   </main>
 </div>
+<!-- i18n 由 build.js 复制到 dist/popup/js/i18n.js；本页在 dist/popup/network/index.html，故取 ../js/i18n.js。 -->
+<script src="../js/i18n.js"></script>
 <script src="js/network.js"></script>
 </body>
 </html>

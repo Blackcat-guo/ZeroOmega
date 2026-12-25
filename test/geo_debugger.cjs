@@ -393,6 +393,10 @@ describe('P2-GEO-01 engineTimezone 标记与 2.4.5 引擎自检回退', function
     expect(PAGE_SRC).to.include('workerEngineTimezone = zo.engineTimezone === true');
     expect(PAGE_SRC).to.include('workerEngineReportsZone');
     expect(PAGE_SRC).to.include('engineTimezone: engineTimezone');
-    expect(PAGE_SRC).to.include('var injectTimezone = geoOn && !engineReportsZone;');
+    // D2 重构后 injectTimezone 由 applyConfig 在每次（热）更新时重算：geoOn && !engineReportsZone。
+    expect(PAGE_SRC).to.include('injectTimezone = geoOn && !engineReportsZone;');
+    expect(PAGE_SRC).to.include('engineReportsZone = !!(geoOn && engineTimezone && engineReportsTargetZone(tzName));');
+    // 运行期语义等价：引擎未报告目标时区时 injectTimezone 为真（上面 3 条行为用例）。
+    expect(PAGE_SRC).to.not.include('if (geoOn && engineTimezone && !engineReportsZone) injectTimezone = false;');
   });
 });

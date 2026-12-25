@@ -138,15 +138,20 @@ check(optionsScript && optionsScript.includes('addSiteProxyRule'), 'options uses
 const i18n = require(path.join(ROOT, 'ui', 'i18n.js'));
 const i18nReport = i18n.validate();
 check(i18nReport.ok, 'i18n zh_CN / en key sets match and placeholders align');
-check(i18nReport.locales.length === 13, 'i18n declares 13 supported locales');
+// C4（t16）口径①：LOCALES 必须与随包真正提供字典的语言一一对应，不得列出无字典的语言。
+check(i18nReport.locales.length === 2 && i18nReport.locales.every((locale) => !!i18n.getDictionary(locale)),
+  'i18n LOCALES matches shipped dictionaries (' + i18nReport.locales.join(', ') + ')');
 check(exists('js/i18n.js') && exists('popup/js/i18n.js'), 'i18n script copied for options and popup');
 const popupHtmlText = fs.readFileSync(path.join(DIST, 'popup/index.html'), 'utf8');
 const optionsHtmlText = fs.readFileSync(path.join(DIST, 'options.html'), 'utf8');
 check(optionsHtmlText.includes('src="js/i18n.js"'), 'options page loads i18n script');
 check(popupHtmlText.includes('src="js/i18n.js"'), 'popup page loads i18n script');
 check(optionsHtmlText.includes('id="ui-language"'), 'options general pane exposes uiLanguage selector');
+const subpageHtmls = ['popup/network/index.html', 'popup/temp_rules/index.html'].map((rel) => fs.readFileSync(path.join(DIST, rel), 'utf8'));
+check(subpageHtmls.every((html) => html.includes('src="../js/i18n.js"') && html.indexOf('src="../js/i18n.js"') < html.search(/src="js\/(network|temp_rules)\.js"/)),
+  'network and temp_rules pages load ../js/i18n.js before their page script');
 const i18nRefs = new Set();
-for (const html of [popupHtmlText, optionsHtmlText]) {
+for (const html of [popupHtmlText, optionsHtmlText, ...subpageHtmls]) {
   const re = /data-i18n(?:-[a-z-]+)?="([^"]+)"/g;
   let m;
   while ((m = re.exec(html)) !== null) i18nRefs.add(m[1]);

@@ -1368,3 +1368,199 @@ msgstr "ZeroOmega is made possible by the <a href='https://github.com/zero-peak/
 
 msgid "about_license"
 msgstr "ZeroOmega is <a href='https://www.gnu.org/philosophy/free-sw.en.html'>free software</a> licensed under <a href='https://www.gnu.org/licenses/gpl.html'>GNU General Public License</a> Version 3 or later."
+
+msgid "popup_profilesHeading"
+msgstr "Profiles"
+
+msgid "popup_keyboardHelp"
+msgstr "Shortcuts"
+
+msgid "popup_profilesEmpty"
+msgstr "No profiles available to switch."
+
+msgid "popup_externalNamePlaceholder"
+msgstr "Profile name"
+
+msgid "popup_externalSave"
+msgstr "Save as profile"
+
+msgid "popup_requestErrorTargetLabel"
+msgstr "Target profile"
+
+msgid "popup_requestErrorAddSelected"
+msgstr "Add selected domains to auto switch"
+
+msgid "popup_conditionTypeLabel"
+msgstr "Condition type"
+
+msgid "popup_subdomainLevelHint"
+msgstr "Cycle subdomain level"
+
+msgid "popup_conditionHelp"
+msgstr "Condition help"
+
+msgid "popup_keyboardHelpTitle"
+msgstr "Keyboard shortcuts"
+
+msgid "popup_keyboardHelpClose"
+msgstr "Close"
+
+msgid "network_title"
+msgstr "Network Monitor"
+
+msgid "network_subtitle"
+msgstr "Inspect network requests for the current tab and quickly locate failed resources."
+
+msgid "network_toggleLabel"
+msgstr "Enable network monitoring"
+
+msgid "network_toggleHint"
+msgstr "When off, request collection pauses and the network monitor is released until you turn it back on."
+
+msgid "network_currentTab"
+msgstr "Current tab"
+
+msgid "network_selectTab"
+msgstr "Switch tab"
+
+msgid "network_selectTabAria"
+msgstr "Choose the tab to inspect"
+
+msgid "network_connecting"
+msgstr "Connecting…"
+
+msgid "network_statTotal"
+msgstr "Total requests"
+
+msgid "network_statOngoing"
+msgstr "In progress"
+
+msgid "network_statDone"
+msgstr "Completed"
+
+msgid "network_statError"
+msgstr "Failed"
+
+msgid "network_errorHeading"
+msgstr "Failed resources"
+
+msgid "network_errorHint"
+msgstr "These issues usually come from the network, the proxy server, or the site itself. You can return to the popup to add these domains to auto switch conditions."
+
+msgid "network_requestList"
+msgstr "Requests"
+
+msgid "network_searchPlaceholder"
+msgstr "Search URL, host, type, method, status code…"
+
+msgid "network_searchAria"
+msgstr "Search requests"
+
+msgid "network_clearFilters"
+msgstr "Clear filters"
+
+msgid "network_colTime"
+msgstr "Seq / Time"
+
+msgid "network_colStatus"
+msgstr "Status"
+
+msgid "network_colStatusCode"
+msgstr "Status code"
+
+msgid "network_colType"
+msgstr "Type"
+
+msgid "network_colMethod"
+msgstr "Method"
+
+msgid "network_colHost"
+msgstr "Host"
+
+msgid "network_colUrl"
+msgstr "URL"
+
+msgid "network_colIp"
+msgstr "Remote IP"
+
+msgid "network_colSize"
+msgstr "Size"
+
+msgid "network_colCache"
+msgstr "Cache"
+
+msgid "network_colProfile"
+msgstr "Profile"
+
+msgid "network_sortByTime"
+msgstr "Sort by time"
+
+msgid "network_sortByStatusCode"
+msgstr "Sort by status code"
+
+msgid "network_sortBySize"
+msgstr "Sort by size"
+
+msgid "network_ipPlaceholder"
+msgstr "IP"
+
+msgid "network_filterStatusCodeAria"
+msgstr "Filter by status code"
+
+msgid "network_filterTypeAria"
+msgstr "Filter by type"
+
+msgid "network_filterMethodAria"
+msgstr "Filter by method"
+
+msgid "network_filterHostAria"
+msgstr "Filter by host"
+
+msgid "network_filterIpAria"
+msgstr "Filter by remote IP"
+
+msgid "network_filterCacheAria"
+msgstr "Filter by cache"
+
+msgid "network_filterProfileAria"
+msgstr "Filter by profile"
+
+msgid "network_requestsEmpty"
+msgstr "No requests yet. Open or reload the tab to see its network requests here."
+
+msgid "network_detailTitle"
+msgstr "Request details"
+
+msgid "network_detailClose"
+msgstr "Close"
+
+msgid "network_detailCopyUrl"
+msgstr "Copy URL"
+
+msgid "network_detailAddRule"
+msgstr "Add as rule"
+
+msgid "network_detailAddRuleTitle"
+msgstr "Add this host to the current auto switch profile"
+
+msgid "tempRules_title"
+msgstr "Temporary Rule Manager"
+
+msgid "tempRules_subtitle"
+msgstr "Temporary rules only apply during this browser session and are cleared when the browser restarts."
+
+msgid "tempRules_heading"
+msgstr "Current temporary rules"
+
+msgid "tempRules_refresh"
+msgstr "Refresh"
+
+msgid "tempRules_clearAll"
+msgstr "Clear all"
+
+msgid "tempRules_clearAllTitle"
+msgstr "Clear all temporary rules"
+
+msgid "tempRules_empty"
+msgstr "There are no temporary rules. You can set one for a site from the popup."
+

@@ -396,7 +396,7 @@ describe('P1-ZO-13 exportAll / importAll', () => {
     const report = await target.importAll(text);
     expect(report.ok).to.equal(true);
     expect(report.profiles).to.deep.equal({ imported: 2, skipped: 0 });
-    expect(report.settings.applied).to.equal(15);
+    expect(report.settings.applied).to.equal(17);
     expect(report.settings.skipped).to.equal(0);
     expect(report.rules).to.deep.equal({ added: 1, skipped: 0 });
     expect(report.geoSpoof.applied).to.equal(true);

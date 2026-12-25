@@ -6,6 +6,7 @@ WebRequestMonitor = require('./web_request_monitor')
 ChromePort = require('./chrome_port')
 fetchUrl = require('./fetch_url')
 Url = require('url')
+GistSyncImpl = require('./sync/sync_impl_gist')
 
 TEMPPROFILEKEY = 'tempProfileState'
 
@@ -107,6 +108,13 @@ class ChromeOptions extends OmegaTarget.Options
 
   init: (startupCheck) ->
     super(startupCheck)
+    # T11（订阅自动更新调度）：SW 唤醒/扩展更新后按持久化的 -downloadInterval 校准
+    # omega.updateProfile 周期闹钟（扩展更新/禁用再启用会清空既有 alarms；create 同名幂等）。
+    @ready.then =>
+      try
+        @ensureDownloadSchedule()
+      catch e
+        @log?.error?('ensureDownloadSchedule ==>', e)
     @ready.then =>
       chrome.storage.session
       .get(TEMPPROFILEKEY).then((tempProfileState = {}) =>
@@ -336,15 +344,113 @@ class ChromeOptions extends OmegaTarget.Options
       @_destroyRequestMonitor()
     return
 
+  # T11（订阅自动更新调度）：周期来自基础 Options 的 -downloadInterval（分钟）；
+  # - 0 / 负数 / 非数值 = 从不自动拉取 → 清掉同名闹钟（不再向 chrome.alarms.create
+  #   传 0，Chrome 会抛 “periodInMinutes must be >= 0.5”）；
+  # - 正数向上取整并至少 1 分钟（Chrome 120 的最小周期 0.5 分钟；订阅周期单位为整分钟）。
+  # 只用 chrome.alarms 周期闹钟（由浏览器调度的 alarm，不是常驻 setInterval）；
+  # 闹钟触发由构造函数里的 onAlarm 监听调用 @updateProfile() 完成下载/失败保留旧值。
   schedule: (name, periodInMinutes) ->
-    name = 'omega.' + name
-    if periodInMinutes < 0
-      chrome.alarms.clear(name)
-    else
-      chrome.alarms.create(name, {
-        periodInMinutes: periodInMinutes
-      })
+    alarmName = 'omega.' + name
+    alarms = chrome?.alarms
+    unless alarms? and typeof alarms.create == 'function'
+      return Promise.resolve()
+    period = Number(periodInMinutes)
+    logError = (label, err) =>
+      if @log?.error? then @log.error(label, err) else console.error(label, err)
+    if not isFinite(period) or period <= 0
+      try
+        if typeof alarms.clear == 'function'
+          ret = alarms.clear(alarmName)
+          if ret?.then?
+            return Promise.resolve(ret).catch((err) -> logError('alarm clear ==>', err); null)
+      catch e
+        logError('alarm clear ==>', e)
+      return Promise.resolve()
+    period = Math.max(1, Math.ceil(period))
+    try
+      ret = alarms.create(alarmName, {periodInMinutes: period})
+      if ret?.then?
+        return Promise.resolve(ret).catch((err) -> logError('alarm create ==>', err); null)
+    catch e
+      logError('alarm create ==>', e)
     Promise.resolve()
+
+  # 从已加载的选项重新校准订阅自动更新闹钟；幂等（chrome.alarms.create 同名覆盖）。
+  ensureDownloadSchedule: ->
+    interval = Number(@_options?['-downloadInterval'])
+    interval = 0 unless isFinite(interval) and interval > 0
+    @schedule('updateProfile', interval)
+
+  # T11（B2 同步界面后端接口）：同步状态单次快照。
+  # 在 State 持久字段之外附带：
+  #   useBuiltInSync：storage.sync 里是否已写入内置同步配置（zeroOmegaSync）；
+  #   hasGistToken：是否已保存凭据（不回传明文）；
+  #   syncSupported：当前环境是否提供 OptionsSync。
+  # syncOptions ∈ ''（未发生）/ pristine / sync / conflict / disabled；
+  # lastGistState 为最近一次推送结果（success 或 fail: <reason>），lastGistSync 为时间戳。
+  getOptionsSyncState: ->
+    defaults =
+      syncOptions: ''
+      syncBackendType: ''
+      gistId: ''
+      gistToken: ''
+      syncUsername: ''
+      lastGistCommit: ''
+      lastGistState: ''
+      lastGistSync: 0
+    Promise.resolve(@_state.get(defaults)).then((st) =>
+      builtIn = null
+      try
+        if @sync?.getBuiltInSyncConfig?
+          builtIn = @sync.getBuiltInSyncConfig()
+      catch e
+        builtIn = null
+      Promise.resolve(builtIn).then(null, -> null).then((cfg) =>
+        {
+          syncOptions: st.syncOptions or ''
+          syncBackendType: st.syncBackendType or 'gist'
+          useBuiltInSync: !!cfg
+          gistId: st.gistId or ''
+          syncUsername: st.syncUsername or ''
+          lastGistCommit: st.lastGistCommit or ''
+          lastGistState: st.lastGistState or ''
+          lastGistSync: st.lastGistSync or 0
+          hasGistToken: !!(st.gistToken and String(st.gistToken).trim())
+          syncSupported: !!@sync
+        }
+      )
+    )
+
+  # T11（同步新建 Gist）：Gist ID 为空且已有 GitHub Token 时，用 POST /gists 创建
+  # 私有 Gist 并把新 ID 与 Token 写入 State，返回 {gistId, htmlUrl, gistToken}。
+  # 已有 gistId 时默认直接返回现有 ID（existed:true），不重复创建；args.force===true
+  # 才强制新建并覆盖 State。错误沿用 GistSyncImpl 的 code（GIST_TOKEN_REQUIRED /
+  # GIST_UNAUTHORIZED / GIST_FORBIDDEN / GIST_INVALID / GIST_SERVER / GIST_NETWORK）。
+  createOptionsGist: (args = {}) ->
+    return Promise.reject(new Error('Options syncing is unsupported.')) unless @sync?
+    args = {} unless args and typeof args == 'object'
+    @_state.get({gistId: '', gistToken: ''}).then((st) =>
+      token = if args.token? then args.token else st.gistToken
+      token = if typeof token == 'string' then token.trim() else ''
+      unless token
+        err = new Error('需要 GitHub Token 才能创建 Gist')
+        err.code = 'GIST_TOKEN_REQUIRED'
+        err.name = 'GIST_TOKEN_REQUIRED'
+        return Promise.reject(err)
+      existingId = if typeof args.gistId == 'string' then args.gistId.trim() else ''
+      existingId = st.gistId if not existingId and typeof st.gistId == 'string'
+      existingId = existingId.trim() if typeof existingId == 'string'
+      if existingId and args.force isnt true
+        return {gistId: existingId, htmlUrl: null, gistToken: token, existed: true}
+      impl = new GistSyncImpl()
+      impl.gistToken = token
+      opts = {token: token}
+      opts.description = args.description if typeof args.description == 'string' and args.description
+      impl.createNewGist(opts).then (result) =>
+        @_state.set({gistId: result.gistId, gistToken: token, syncBackendType: 'gist'}).then ->
+          {gistId: result.gistId, htmlUrl: result.htmlUrl, gistToken: token, existed: false}
+    )
 
   printFixedProfile: (profile) ->
     return unless profile.profileType == 'FixedProfile'

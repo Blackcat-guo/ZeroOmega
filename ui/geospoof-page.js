@@ -14,10 +14,13 @@
     if (el && el.textContent) config = JSON.parse(el.textContent) || {};
   } catch (e) { config = {}; }
 
+  /* P3/D1：可变状态集中在 cfg 与下列变量上；applyConfig() 可整体替换（页面热更新）。 */
   var cfg = config || {};
-  var geoOn = cfg.enabled === true;
-  var localeOn = cfg.localeEnabled === true;
-  if (!geoOn && !localeOn) return;
+  var geoOn = false;
+  var localeOn = false;
+  var webrtcOn = false;
+  var bootActive = cfg.enabled === true || cfg.localeEnabled === true || cfg.webrtcEnabled === true;
+  if (!bootActive) return;
 
   var HOUR = 3600000;
   var DAY = 86400000;
@@ -34,6 +37,15 @@
   var locale = typeof cfg.locale === 'string' ? cfg.locale : '';
   var antiFp = cfg.antiFingerprint !== false;
   var preservePrompt = cfg.preserveGeolocationPrompt === true;
+  /* D2：IANA 时区（优先）或旧的固定小数偏移；zoneId 为真实/合成 id，zoneIsIana 决定是否按 epoch 查表。 */
+  var zoneId = '';
+  var zoneIsIana = false;
+  var tzApi = null;
+  try {
+    tzApi = (typeof GeoSpoofTz !== 'undefined' && GeoSpoofTz) ||
+      (typeof window !== 'undefined' && window.GeoSpoofTz) || null;
+  } catch (e) { tzApi = null; }
+  var nativeIntl = null;
 
   /* ---------- 原生引用：任何覆盖安装之前捕获 ---------- */
   var NativeDate = Date;
@@ -64,29 +76,211 @@
     realTimeZoneId = new NativeDateTimeFormat().resolvedOptions().timeZone || 'UTC';
   } catch (e) {}
 
-  /* ---------- P3-GEO-01：精度与位置随机化（确定性，纯函数来自 geospoof-precision.js） ----------
-     构建时 geospoof-precision.js 会内联到本脚本之前，因此主世界全局可直接取用。
-     模块缺失（旧测试环境/单独加载本文件）时保持旧行为：原始 accuracy 与坐标。 */
+  /* ---------- P3-GEO-01 / D1：精度与位置随机化（确定性，纯函数来自 geospoof-precision.js） ----------
+     构建时 geospoof-precision.js / geospoof-tz.js 会内联到本脚本之前，因此主世界全局可直接取用。
+     模块缺失（旧测试环境/单独加载本文件）时保持旧行为：原始 accuracy 与坐标；时区退回固定偏移。 */
   var precisionApi = null;
   try {
     precisionApi = (typeof GeoSpoofPrecision !== 'undefined' && GeoSpoofPrecision) ||
       (typeof window !== 'undefined' && window.GeoSpoofPrecision) || null;
   } catch (e) { precisionApi = null; }
-  if (precisionApi && geoOn) {
+  nativeIntl = { DateTimeFormat: NativeDateTimeFormat };
+  var padded = null;                 // geolocation 填充坐标缓存（配置变化 / 换点桶边界时失效）
+  var precisionTimer = null;         // 页内换点节拍（setTimeout；不使用 setInterval）
+  var nativeFractionalOffset = true; // 由 installTimezone 的探针/引擎规则决定
+  var workerShimSource = null;
+  var workerScopeInstalled = false;
+  var workerShimWanted = false;
+  var tzOffsetCache = { zone: null, epoch: null, value: null, has: false };
+
+  /* 引擎是否原生认可该时区 id。 */
+  function tzIsValidZone(id) {
+    if (typeof id !== 'string' || !id || id.length > 64) return false;
+    if (tzApi && typeof tzApi.isValidZone === 'function') {
+      try { return tzApi.isValidZone(id, nativeIntl); } catch (e) {}
+    }
+    try { new NativeDateTimeFormat('en-US', { timeZone: id }); return true; } catch (e) { return false; }
+  }
+
+  /* 旧配置（无 timezone）：整数偏移 → Etc/GMT±N；小数偏移 → IANA 别名表；其余 UTC。 */
+  var FRACTIONAL_TZ_ALIASES = {
+    '210': 'Asia/Tehran',
+    '270': 'Asia/Kabul',
+    '330': 'Asia/Kolkata',
+    '345': 'Asia/Kathmandu',
+    '390': 'Asia/Yangon',
+    '525': 'Australia/Eucla',
+    '570': 'Australia/Darwin',
+    '-570': 'Pacific/Marquesas'
+  };
+  function legacyTzNameFor(mins) {
+    if (mins === 0) return 'Etc/GMT';
+    if (mins % 60 === 0) {
+      var h = mins / 60;
+      if (h > 14 || h < -12) return 'UTC';
+      return 'Etc/GMT' + (h > 0 ? '-' : '+') + Math.abs(h);
+    }
+    return FRACTIONAL_TZ_ALIASES[String(mins)] || 'UTC';
+  }
+
+  /* 配置 → 时区状态：cfg.timezone（真实 IANA）优先；非法/缺省回退旧 tzOffset 固定偏移。 */
+  function deriveZoneState(c) {
+    var tz = typeof c.timezone === 'string' ? c.timezone.trim() : '';
+    var offH = toNum(c.tzOffset, 0);
+    if (tz && tzIsValidZone(tz)) {
+      return { zone: tz, iana: true, offMinutes: offH * 60, tzName: tz };
+    }
+    var mins = offH * 60;
+    return { zone: '', iana: false, offMinutes: mins, tzName: legacyTzNameFor(Math.round(mins)) };
+  }
+
+  /* 精确偏移（分钟，东经为正；LMT 可为小数）：优先纯函数模块，否则内联等价实现。 */
+  function lookupOffsetForZone(zone, epoch) {
+    if (typeof zone !== 'string' || !zone) return null;
+    var e = Number(epoch);
+    if (!isFinite(e)) return null;
+    if (tzApi && typeof tzApi.offsetMinutesFor === 'function') {
+      try {
+        var v = tzApi.offsetMinutesFor(zone, e, null, nativeIntl);
+        if (v !== null && v !== undefined && isFinite(v)) return v;
+      } catch (err) {}
+    }
+    if (tzOffsetCache.has && tzOffsetCache.zone === zone && tzOffsetCache.epoch === e) return tzOffsetCache.value;
+    var names = ['longOffset', 'shortOffset'];
+    for (var n = 0; n < names.length; n++) {
+      try {
+        var fmt = new NativeDateTimeFormat('en-US', { timeZone: zone, timeZoneName: names[n] });
+        var parts = fmt.formatToParts(new NativeDate(e));
+        for (var i = 0; i < parts.length; i++) {
+          if (parts[i].type === 'timeZoneName') {
+            var parsed = parseGmtOffsetString(parts[i].value);
+            if (parsed !== null) {
+              tzOffsetCache.zone = zone; tzOffsetCache.epoch = e; tzOffsetCache.value = parsed; tzOffsetCache.has = true;
+              return parsed;
+            }
+          }
+        }
+      } catch (err2) {}
+    }
+    return null;
+  }
+
+  /* 给定 epoch 的目标时区偏移（分钟）；固定偏移/无 IANA 时返回常量 offMinutes。 */
+  function offsetAtEpoch(epoch) {
+    if (!(zoneIsIana && zoneId)) return offMinutes;
+    var e = Number(epoch);
+    if (!isFinite(e)) return offMinutes;
+    var v = lookupOffsetForZone(zoneId, e);
+    return v === null ? offMinutes : v;
+  }
+  function shiftAtEpoch(epoch) { return Math.round(offsetAtEpoch(epoch) * 60000); }
+
+  /* 本地挂钟（当作 UTC 的毫秒）→ epoch：固定偏移直接平移；IANA 走两探针（含 DST 缺口/重叠规则）。 */
+  function wallToLocalEpoch(y, mo, d, h, mi, s, ms) {
+    var probe = new NativeDate(0);
+    probe.setUTCFullYear(y, mo, d);
+    probe.setUTCHours(h, mi, s, ms);
+    return probe.getTime();
+  }
+  function wallFieldsOf(epochMs) {
+    var w = new NativeDate(epochMs);
+    return [w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate(), w.getUTCHours(), w.getUTCMinutes(), w.getUTCSeconds(), w.getUTCMilliseconds()];
+  }
+  function epochFromWallMs(wallMs) {
+    if (wallMs !== wallMs) return NaN;
+    if (!(zoneIsIana && zoneId)) return wallMs - shiftMs;
+    var f = wallFieldsOf(wallMs);
+    return epochFromLocalFields(f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
+  }
+  function epochFromLocalFields(y, mo, d, h, mi, s, ms) {
+    var wall = wallToLocalEpoch(y, mo, d, h, mi, s, ms);
+    if (wall !== wall) return NaN;
+    if (!(zoneIsIana && zoneId)) return wall - shiftMs;
+    // 与 geospoof-tz.js epochFromLocalComponents 同一算法：收集候选偏移 → 能还原同一挂钟的
+    // 候选即有效（回拨重叠取较早瞬间）；全无效 = 春季跳变缺口，取较晚候选（跳变前偏移，compatible）。
+    function wallAt(ep) {
+      var off = offsetAtEpoch(ep);
+      return wallToLocalEpoch.apply(null, wallFieldsOf(ep + Math.round(off * 60000)));
+    }
+    var probeOffsets = [offMinutes];
+    var baseOff = offsetAtEpoch(wall - Math.round(offMinutes * 60000));
+    probeOffsets.push(baseOff);
+    probeOffsets.push(offsetAtEpoch(wall - baseOff * 60000));
+    probeOffsets.push(offsetAtEpoch(wall - DAY));
+    probeOffsets.push(offsetAtEpoch(wall + DAY));
+    var valid = [], all = [];
+    for (var pi = 0; pi < probeOffsets.length; pi++) {
+      var po = probeOffsets[pi];
+      if (!isFinite(po)) continue;
+      var pc = wall - Math.round(po * 60000);
+      if (all.indexOf(pc) >= 0) continue;
+      all.push(pc);
+      if (wallAt(pc) === wall) valid.push(pc);
+    }
+    if (valid.length) return Math.min.apply(Math, valid);
+    if (all.length) return Math.max.apply(Math, all);
+    return wall - Math.round(offMinutes * 60000);
+  }
+  /* 多参构造器参数数组（Date.UTC 语义：缺省 day=1，其余 0）→ epoch。 */
+  function epochFromConstructorArgs(args) {
+    var n = args.length;
+    var a = [];
+    for (var i = 0; i < n; i++) a.push(args[i]);
+    var nums = [0, 0, 1, 0, 0, 0, 0];
+    for (var j = 0; j < a.length && j < 7; j++) nums[j] = Number(a[j]);
+    for (var k = 0; k < 7; k++) if (!isFinite(nums[k])) return NaN;
+    var wall = NativeDate.UTC.apply(NativeDate, a);
+    if (wall !== wall) return NaN;
+    if (!(zoneIsIana && zoneId)) return wall - shiftMs;
+    var f = wallFieldsOf(wall);
+    return epochFromLocalFields(f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
+  }
+
+  /* 应用精度/随机化（基于配置原始中心；可重复调用，换点桶变化时重算）。 */
+  function applyPrecisionAt(nowMs) {
+    padded = null;
+    if (!precisionApi || !geoOn) return;
     try {
       var hasPrecisionConfig = !!(cfg.accuracySetting || cfg.locationPrecision || cfg.precisionCadence);
-      if (hasPrecisionConfig) {
-        var precisionNow = NativeDate.now();
-        var precisionCadence = precisionApi.normalizeCadence(cfg.precisionCadence);
-        var precisionPeriodSeed = precisionApi.periodSeedFor(cfg.precisionSeed, precisionCadence, precisionNow, cfg.precisionSessionId);
-        if (cfg.accuracySetting) {
-          acc = precisionApi.resolveAccuracy(cfg.accuracySetting, cfg.accuracySeed, lat, lng, null,
-            (typeof navigator !== 'undefined' ? navigator : null));
-        }
-        var precisionLocation = precisionApi.applyLocationPrecision(lat, lng, cfg.locationPrecision, precisionPeriodSeed);
-        lat = precisionLocation.lat;
-        lng = precisionLocation.lng;
+      if (!hasPrecisionConfig) return;
+      var cadence = precisionApi.normalizeCadence(cfg.precisionCadence);
+      var periodSeed = precisionApi.periodSeedFor(cfg.precisionSeed, cadence, nowMs, cfg.precisionSessionId);
+      var rawLat = toNum(cfg.lat, 0);
+      var rawLng = toNum(cfg.lng, 0);
+      acc = toNum(cfg.accuracy, 45);
+      if (cfg.accuracySetting) {
+        acc = precisionApi.resolveAccuracy(cfg.accuracySetting, cfg.accuracySeed, rawLat, rawLng, null,
+          (typeof navigator !== 'undefined' ? navigator : null));
       }
+      var loc = precisionApi.applyLocationPrecision(rawLat, rawLng, cfg.locationPrecision, periodSeed);
+      lat = loc.lat;
+      lng = loc.lng;
+    } catch (e) {}
+  }
+
+  /* D1：页内换点节拍。仅 hour/day 且存在精度/准确度派生时挂一个 setTimeout 到下一桶边界；
+     applyConfig 改变档位时 clear 重建；never/session 不设节拍；不使用 setInterval。 */
+  function schedulePrecisionRollover() {
+    if (precisionTimer !== null) {
+      try { if (typeof clearTimeout === 'function') clearTimeout(precisionTimer); } catch (e) {}
+      precisionTimer = null;
+    }
+    if (!precisionApi || !geoOn || typeof setTimeout !== 'function') return;
+    try {
+      var cadence = precisionApi.normalizeCadence(cfg.precisionCadence);
+      if (cadence !== 'hour' && cadence !== 'day') return;
+      if (!cfg.locationPrecision && !cfg.accuracySetting) return;
+      var seed = precisionApi.toUint32(cfg.precisionSeed);
+      var now = NativeDate.now();
+      var next = precisionApi.nextRolloverAt(seed, cadence, now);
+      if (next === null || !isFinite(next)) return;
+      var delay = Math.max(1, next - now + 25);
+      precisionTimer = setTimeout(function geospoofRollover() {
+        precisionTimer = null;
+        if (!geoOn || !precisionApi) return;
+        applyPrecisionAt(NativeDate.now());
+        schedulePrecisionRollover();
+      }, delay);
     } catch (e) {}
   }
 
@@ -125,39 +319,16 @@
       return !!a && a === b;
     } catch (e) { return false; }
   }
-  // 非法/引擎不支持的标签：整个 locale 视为 off（不半应用）。
-  if (localeOn && (!locale || !engineSupportsLocale(locale))) localeOn = false;
-
-  /* ---------- 时区名推导（整数偏移 → Etc/GMT±N；小数偏移 → IANA 别名表） ---------- */
-  // 固定偏移（无 DST）的 IANA 别名，键为东经分钟数。
-  var FRACTIONAL_TZ_ALIASES = {
-    '210': 'Asia/Tehran',        // +03:30
-    '270': 'Asia/Kabul',         // +04:30
-    '330': 'Asia/Kolkata',       // +05:30
-    '345': 'Asia/Kathmandu',     // +05:45
-    '390': 'Asia/Yangon',        // +06:30
-    '525': 'Australia/Eucla',    // +08:45
-    '570': 'Australia/Darwin',   // +09:30
-    '-570': 'Pacific/Marquesas'  // -09:30
-  };
-
+  /* 以下派生变量由 applyConfig() 维护（初值占位，安装前由 applyConfig(cfg) 赋值）。 */
   var offMinutes = off * 60;            // 东经为正的分钟数（可为小数）
-  var shiftMs = Math.round(off * HOUR); // 本地挂钟相对 UTC 的平移毫秒
-
-  var tzName = (function () {
-    var mins = Math.round(offMinutes);
-    if (mins === 0) return 'Etc/GMT';
-    if (mins % 60 === 0) {
-      var h = mins / 60;
-      if (h > 14 || h < -12) return 'UTC';
-      return 'Etc/GMT' + (h > 0 ? '-' : '+') + Math.abs(h);
-    }
-    return FRACTIONAL_TZ_ALIASES[String(mins)] || 'UTC';
-  })();
+  var shiftMs = Math.round(off * HOUR); // 本地挂钟相对 UTC 的平移毫秒（固定偏移路径）
+  var tzName = 'UTC';
+  var engineTimezone = cfg.engineTimezone === true;
+  var engineReportsZone = false;
+  var injectTimezone = false;
 
   /* P2-GEO-01：引擎级时区回退（GEO 2.4.5）。载荷只带布尔标记；每个 frame 自己比对
      原生引擎时区与目标时区。一致 → Date/Intl/Temporal 保持原生；不一致或未稳定 → 注入覆盖。 */
-  var engineTimezone = cfg.engineTimezone === true;
   function sameTimezoneId(a, b) {
     var x = String(a || '').toLowerCase(), y = String(b || '').toLowerCase();
     if (x === y) return true;
@@ -166,11 +337,20 @@
     var utcB = y === 'utc' || y === 'etc/gmt' || y === 'etc/utc' || y === 'gmt';
     return utcA && utcB;
   }
-  var engineReportsZone = false;
-  if (geoOn && engineTimezone) {
-    try { engineReportsZone = sameTimezoneId(realTimeZoneId, tzName); } catch (e) { engineReportsZone = false; }
+  function engineReportsTargetZone(zone) {
+    try {
+      if (tzApi && typeof tzApi.engineReportsZone === 'function') {
+        return !!tzApi.engineReportsZone(zone, nativeIntl, realTimeZoneId);
+      }
+    } catch (e) {}
+    if (sameTimezoneId(realTimeZoneId, zone)) return true;
+    try {
+      var canon = new NativeDateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone || '';
+      return sameTimezoneId(realTimeZoneId, canon);
+    } catch (e2) { return false; }
   }
-  var injectTimezone = geoOn && !engineReportsZone;
+  /* 位置/时区覆盖是否生效（geoOn 且未被引擎级时区接管）。 */
+  function geoOverrideActive() { return geoOn && injectTimezone; }
 
   /* ---------- 通用工具：函数形状 / 描述符 / 掩码（P1-GEO-07） ---------- */
   // 覆盖注册表：WeakMap（O(1)，被覆盖函数作为键，GC 可回收）。
@@ -463,8 +643,7 @@
     function validErrorCallback(cb) { return cb === undefined || cb === null || typeof cb === 'function'; }
     function validOptions(opts) { return opts === undefined || opts === null || typeof opts === 'object' || typeof opts === 'function'; }
 
-    // 精度：东经为正的分钟数，允许小数（如 +05:45）。
-    var padded = null;
+    // 精度：填充坐标缓存 padded 在脚本外层（applyConfig / 换点节拍时置空失效）。
     function getPaddedCoords() {
       if (padded === null) {
         padded = {
@@ -547,17 +726,37 @@
       return sampledPositionOrder || (engine === 'blink' ? POSITION_ORDER_BLINK : POSITION_ORDER_GECKO_WEBKIT);
     }
 
+    var COORD_KEY_SET = {};
+    for (var cki = 0; cki < COORDS_ORDER_BLINK.length; cki++) COORD_KEY_SET[COORDS_ORDER_BLINK[cki]] = true;
+    function sameKeySet(keys, expected) {
+      if (!keys || keys.length !== expected.length) return false;
+      var seen = {};
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (!Object.prototype.hasOwnProperty.call(expected, k) || seen[k]) return false;
+        seen[k] = true;
+      }
+      for (var j = 0; j < expected.length; j++) {
+        if (!Object.prototype.hasOwnProperty.call(seen, expected[j])) return false;
+      }
+      return true;
+    }
     function sampleNativeToJsonOrder(realPosition) {
       try {
         if (!realPosition || typeof realPosition !== 'object') return;
+        // 只在尚未采样时读取一次（首次真实位置决定键序，之后不再抖动）。
+        if (sampledCoordsOrder && sampledPositionOrder) return;
         var json = realPosition.toJSON();
         if (!json || typeof json !== 'object') return;
         var pk = Object.keys(json);
-        if (pk.length === 2) sampledPositionOrder = pk;
+        if (!sampledPositionOrder && pk.length === 2 &&
+            ((pk[0] === 'timestamp' && pk[1] === 'coords') || (pk[0] === 'coords' && pk[1] === 'timestamp'))) {
+          sampledPositionOrder = pk;
+        }
         var cj = json.coords;
-        if (cj && typeof cj === 'object') {
+        if (!sampledCoordsOrder && cj && typeof cj === 'object') {
           var ck = Object.keys(cj);
-          if (ck.length === 7) sampledCoordsOrder = ck;
+          if (ck.length === 7 && sameKeySet(ck, COORD_KEY_SET)) sampledCoordsOrder = ck;
         }
       } catch (e) {}
     }
@@ -621,6 +820,10 @@
         return geoFail(self, nativeGetCurrentPosition, arguments,
           "Failed to execute 'getCurrentPosition' on 'Geolocation': parameter 1 is not of type 'Function'.");
       }
+      if (!geoOn) {
+        // 热更新关闭位置伪装：回到原生实现（不再返回伪坐标）。
+        return Reflect.apply(origGetCurrentPosition, self, arguments);
+      }
       if (preservePrompt) {
         // 先走原生授权流程（真实提示），授权后用伪坐标替换结果；拒绝则原样转发错误。
         return Reflect.apply(origGetCurrentPosition, self, [function (realPosition) {
@@ -643,6 +846,7 @@
         return geoFail(self, nativeWatchPosition, arguments,
           "Failed to execute 'watchPosition' on 'Geolocation': parameter 1 is not of type 'Function'.");
       }
+      if (!geoOn) return Reflect.apply(origWatchPosition, self, arguments);
       if (preservePrompt) {
         return Reflect.apply(origWatchPosition, self, [function (realPosition) {
           try { sampleNativeToJsonOrder(realPosition); } catch (e) {}
@@ -656,6 +860,7 @@
       var fire = function () {
         entry.timer = null;
         if (!watchers.has(id)) return;
+        if (!geoOn) { watchers.delete(id); return; }
         var pos = buildPosition();
         try {
           successCallback(pos);
@@ -755,7 +960,7 @@
       } catch (e) {
         return Reflect.apply(origQuery, self, arguments);
       }
-      if (name === 'geolocation' && !preservePrompt) {
+      if (name === 'geolocation' && geoOn && !preservePrompt) {
         try {
           var status = createStatus('geolocation', 'granted');
           if (status) return Promise.resolve(status);
@@ -796,16 +1001,20 @@
   }
 
   function intlOffsetMinutes(epochMs, tzId) {
-    try {
-      var fmt = new NativeDateTimeFormat('en-US', { timeZone: tzId, timeZoneName: 'shortOffset' });
-      var parts = fmt.formatToParts(new NativeDate(epochMs));
-      for (var i = 0; i < parts.length; i++) {
-        if (parts[i].type === 'timeZoneName') {
-          var v = parseGmtOffsetString(parts[i].value);
-          if (v !== null) return v;
+    // D2：longOffset 先给完整秒级 LMT（GMT+09:18:59），不支持时退回 shortOffset。
+    var kinds = ['longOffset', 'shortOffset'];
+    for (var k = 0; k < kinds.length; k++) {
+      try {
+        var fmt = new NativeDateTimeFormat('en-US', { timeZone: tzId, timeZoneName: kinds[k] });
+        var parts = fmt.formatToParts(new NativeDate(epochMs));
+        for (var i = 0; i < parts.length; i++) {
+          if (parts[i].type === 'timeZoneName') {
+            var v = parseGmtOffsetString(parts[i].value);
+            if (v !== null) return v;
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
     return null;
   }
 
@@ -842,6 +1051,14 @@
     var origGetMinutes = DP.getMinutes;
     var origGetSeconds = DP.getSeconds;
     var origGetMilliseconds = DP.getMilliseconds;
+    var origGetYear = typeof DP.getYear === 'function' ? DP.getYear : null;
+    var origSetFullYear = DP.setFullYear;
+    var origSetMonth = DP.setMonth;
+    var origSetDate = DP.setDate;
+    var origSetHours = DP.setHours;
+    var origSetMinutes = DP.setMinutes;
+    var origSetSeconds = DP.setSeconds;
+    var origSetMilliseconds = DP.setMilliseconds;
     var origGetUTCFullYear = DP.getUTCFullYear;
     var origGetUTCMonth = DP.getUTCMonth;
     var origGetUTCDate = DP.getUTCDate;
@@ -895,76 +1112,85 @@
       return parseInt(m[1], 10) >= 156;                                        // V8：Chrome 156+ 保留小数
     }
 
-    var nativeFractionalOffset = decideFractionalOffset();
+    nativeFractionalOffset = decideFractionalOffset();
 
-    /* ---- getTimezoneOffset ---- */
+    /* ---- getTimezoneOffset（D2：按 epoch 查目标时区偏移；LMT 亚分钟按引擎规则保留/截断） ---- */
     def(DP, 'getTimezoneOffset', function getTimezoneOffset() {
       var epoch = origGetTime.call(this); // 原生 brand check
       if (epoch !== epoch) return NaN;
-      var raw = -offMinutes; // getTimezoneOffset 的符号与东经相反
+      if (!geoOverrideActive()) return origGetTZO.call(this);
+      var raw = -offsetAtEpoch(epoch); // getTimezoneOffset 的符号与东经相反
       var result = nativeFractionalOffset ? raw : Math.trunc(raw);
       return result === 0 ? 0 : result; // 归一化 -0 → +0
     });
 
-    /* ---- 本地时间 getter（全部走原生 UTC getter 读平移后的挂钟） ---- */
-    function localGet(utcFn) {
+    /* ---- 本地时间 getter（按 epoch 取偏移，读平移后的挂钟；时钟已由引擎接管时走原生） ---- */
+    function localGet(utcFn, nativeFn) {
       return function () {
         var t = origGetTime.call(this);
         if (t !== t) return NaN;
-        return utcFn.call(new NativeDate(t + shiftMs));
+        if (!geoOverrideActive()) return nativeFn.call(this);
+        return utcFn.call(new NativeDate(t + shiftAtEpoch(t)));
       };
     }
-    def(DP, 'getFullYear', localGet(origGetUTCFullYear));
-    def(DP, 'getMonth', localGet(origGetUTCMonth));
-    def(DP, 'getDate', localGet(origGetUTCDate));
-    def(DP, 'getDay', localGet(origGetUTCDay));
-    def(DP, 'getHours', localGet(origGetUTCHours));
-    def(DP, 'getMinutes', localGet(origGetUTCMinutes));
-    def(DP, 'getSeconds', localGet(origGetUTCSeconds));
-    def(DP, 'getMilliseconds', localGet(origGetUTCMilliseconds));
+    def(DP, 'getFullYear', localGet(origGetUTCFullYear, origGetFullYear));
+    def(DP, 'getMonth', localGet(origGetUTCMonth, origGetMonth));
+    def(DP, 'getDate', localGet(origGetUTCDate, origGetDate));
+    def(DP, 'getDay', localGet(origGetUTCDay, DP.getDay));
+    def(DP, 'getHours', localGet(origGetUTCHours, origGetHours));
+    def(DP, 'getMinutes', localGet(origGetUTCMinutes, origGetMinutes));
+    def(DP, 'getSeconds', localGet(origGetUTCSeconds, origGetSeconds));
+    def(DP, 'getMilliseconds', localGet(origGetUTCMilliseconds, origGetMilliseconds));
 
     def(DP, 'getYear', function getYear() {
       var t = origGetTime.call(this);
       if (t !== t) return NaN;
-      return origGetUTCFullYear.call(new NativeDate(t + shiftMs)) - 1900;
+      if (!geoOverrideActive()) return origGetYear ? origGetYear.call(this) : origGetUTCFullYear.call(this) - 1900;
+      return origGetUTCFullYear.call(new NativeDate(t + shiftAtEpoch(t))) - 1900;
     });
 
-    /* ---- 本地时间 setter ---- */
-    function localSet(utcFn) {
+    /* ---- 本地时间 setter：先按当前偏移还原挂钟分量，修改后由目标时区反解 epoch（含 DST） ---- */
+    function localSet(utcFn, nativeSetter) {
       return function () {
         var t = origGetTime.call(this);
         if (t !== t) return NaN;
-        var tmp = new NativeDate(t + shiftMs);
+        if (!geoOverrideActive()) return nativeSetter.apply(this, arguments);
+        var tmp = new NativeDate(t + shiftAtEpoch(t));
         utcFn.apply(tmp, arguments);
         var nt = tmp.getTime();
         if (nt !== nt) {
           origSetTime.call(this, NaN);
           return NaN;
         }
-        return origSetTime.call(this, nt - shiftMs);
+        var epoch = epochFromWallMs(nt);
+        if (epoch !== epoch) {
+          origSetTime.call(this, NaN);
+          return NaN;
+        }
+        return origSetTime.call(this, epoch);
       };
     }
-    def(DP, 'setFullYear', localSet(origSetUTCFullYear));
-    def(DP, 'setMonth', localSet(origSetUTCMonth));
-    def(DP, 'setDate', localSet(origSetUTCDate));
-    def(DP, 'setHours', localSet(origSetUTCHours));
-    def(DP, 'setMinutes', localSet(origSetUTCMinutes));
-    def(DP, 'setSeconds', localSet(origSetUTCSeconds));
-    // 保留决策：setMilliseconds 是上游 6 个 setter 的超集，但毫秒与时区无关，
-    // 经同一平移路径等价于原生 setMilliseconds，无行为偏差；保留以维持统一实现。
-    def(DP, 'setMilliseconds', localSet(origSetUTCMilliseconds));
+    def(DP, 'setFullYear', localSet(origSetUTCFullYear, origSetFullYear));
+    def(DP, 'setMonth', localSet(origSetUTCMonth, origSetMonth));
+    def(DP, 'setDate', localSet(origSetUTCDate, origSetDate));
+    def(DP, 'setHours', localSet(origSetUTCHours, origSetHours));
+    def(DP, 'setMinutes', localSet(origSetUTCMinutes, origSetMinutes));
+    def(DP, 'setSeconds', localSet(origSetUTCSeconds, origSetSeconds));
+    def(DP, 'setMilliseconds', localSet(origSetUTCMilliseconds, origSetMilliseconds));
 
-    /* ---- 6 个格式化方法 ---- */
+    /* ---- 格式化方法：按 epoch 的偏移；GMT±HHMM 向零截断到分钟 ---- */
     function longNameFor(epoch, gmtOffset) {
-      // 未知小数偏移（tzName 回落 UTC）时用偏移串本身作为伪时区名，保持自洽。
+      // 固定偏移且回落 UTC 时用偏移串本身作为伪时区名，保持自洽；IANA 给真实地区名。
       if (tzName === 'UTC') return gmtOffset;
-      return longTimezoneName(epoch, tzName);
+      var name = longTimezoneName(epoch, tzName);
+      return name || gmtOffset;
     }
 
     def(DP, 'toDateString', function toDateString() {
       var epoch = origGetTime.call(this);
       if (epoch !== epoch) return origToDateString.call(this);
-      var local = new NativeDate(epoch + shiftMs);
+      if (!geoOverrideActive()) return origToDateString.call(this);
+      var local = new NativeDate(epoch + shiftAtEpoch(epoch));
       return SHORT_DAYS[local.getUTCDay()] + ' ' + SHORT_MONTHS[local.getUTCMonth()] + ' ' +
         pad2(local.getUTCDate()) + ' ' + local.getUTCFullYear();
     });
@@ -972,8 +1198,9 @@
     def(DP, 'toTimeString', function toTimeString() {
       var epoch = origGetTime.call(this);
       if (epoch !== epoch) return origToTimeString.call(this);
-      var local = new NativeDate(epoch + shiftMs);
-      var gmtOffset = formatGmtOffset(offMinutes);
+      if (!geoOverrideActive()) return origToTimeString.call(this);
+      var local = new NativeDate(epoch + shiftAtEpoch(epoch));
+      var gmtOffset = formatGmtOffset(offsetAtEpoch(epoch));
       return pad2(local.getUTCHours()) + ':' + pad2(local.getUTCMinutes()) + ':' + pad2(local.getUTCSeconds()) +
         ' ' + gmtOffset + ' (' + longNameFor(epoch, gmtOffset) + ')';
     });
@@ -981,8 +1208,9 @@
     def(DP, 'toString', function toString() {
       var epoch = origGetTime.call(this);
       if (epoch !== epoch) return origToString.call(this);
-      var local = new NativeDate(epoch + shiftMs);
-      var gmtOffset = formatGmtOffset(offMinutes);
+      if (!geoOverrideActive()) return origToString.call(this);
+      var local = new NativeDate(epoch + shiftAtEpoch(epoch));
+      var gmtOffset = formatGmtOffset(offsetAtEpoch(epoch));
       return SHORT_DAYS[local.getUTCDay()] + ' ' + SHORT_MONTHS[local.getUTCMonth()] + ' ' +
         pad2(local.getUTCDate()) + ' ' + local.getUTCFullYear() + ' ' +
         pad2(local.getUTCHours()) + ':' + pad2(local.getUTCMinutes()) + ':' + pad2(local.getUTCSeconds()) + ' ' +
@@ -996,14 +1224,31 @@
       return -origGetTZO.call(new NativeDate(epochMs));
     }
 
+    /* D2：真实时区解释出的 epoch → 伪时区同一挂钟；IANA 时区按候选时刻的真实偏移（含 DST）收敛。 */
+    function computeEpochAdjustment(parsedEpoch) {
+      var realEast = realEastAt(parsedEpoch);
+      if (!isFinite(realEast)) realEast = -origGetTZO.call(new NativeDate(parsedEpoch));
+      if (!(zoneIsIana && zoneId)) {
+        return Math.round((realEast - offMinutes) * 60000);
+      }
+      // 与上游 timezone-helpers.computeEpochAdjustment 同构：realWest 为 getTimezoneOffset 约定；
+      // 结果 = parsedEpoch + (realEast − spoofedEast) 分钟。
+      var realWest = -realEast;
+      var utcEpoch = parsedEpoch + realWest * 60000;
+      var probe = utcEpoch - offMinutes * 60000;
+      var spoofed = offsetAtEpoch(probe);
+      if (spoofed !== offMinutes) spoofed = offsetAtEpoch(utcEpoch - spoofed * 60000);
+      return Math.round((realEast - spoofed) * 60000);
+    }
+
     var dateParseOverride = function parse(text) {
       var t = Reflect.apply(nativeParse, NativeDate, [text]);
       if (t !== t) return NaN;
       if (typeof text !== 'string') return t;
+      if (!geoOverrideActive()) return t;
       if (!isAmbiguousDateString(text)) return t;
       try {
-        // 真实时区解释出的 epoch → 改为伪时区同一挂钟：E' = E + (realEast - spoofEast)*60000
-        return t + Math.round((realEastAt(t) - offMinutes) * 60000);
+        return t + computeEpochAdjustment(t);
       } catch (e) {
         return t;
       }
@@ -1017,19 +1262,21 @@
       var n = arguments.length;
       var newTarget = new.target;
       if (newTarget === undefined) {
+        if (!geoOverrideActive()) return Reflect.apply(NativeDate, this, arguments);
         // Date(...) 作为函数：忽略参数，返回当前时间的伪时区字符串。
         return new NativeDate().toString();
       }
+      if (!geoOverrideActive()) return Reflect.construct(NativeDate, Array.prototype.slice.call(arguments), newTarget);
       if (n === 0) return Reflect.construct(NativeDate, [], newTarget);
       if (n === 1) {
         var v = year;
         if (typeof v === 'string') return Reflect.construct(NativeDate, [dateParseOverride(v)], newTarget);
         return Reflect.construct(NativeDate, [v], newTarget);
       }
-      // 多参形式：分量按伪时区本地挂钟解释 → UTC(分量) - 偏移。
+      // 多参形式：分量按伪时区本地挂钟解释（IANA 时区含 DST 消解）。
       var utcArgs = [];
       for (var i = 0; i < n; i++) utcArgs.push(arguments[i]);
-      var epoch = nativeUTC.apply(NativeDate, utcArgs) - shiftMs;
+      var epoch = epochFromConstructorArgs(utcArgs);
       return Reflect.construct(NativeDate, [epoch], newTarget);
     };
     nameFunction(DateOverride, 'Date', 7);
@@ -1177,33 +1424,32 @@
     var origPlainTimeISO = bound('plainTimeISO');
     var origZonedDateTimeISO = bound('zonedDateTimeISO');
 
-    // instant 是绝对时刻（无时区），仅登记掩码并透传。
+    // instant 是绝对时刻（无时区），仅登记掩码并透传（绝不传伪时区参数）。
     if (origInstant) {
       def(TNow, 'instant', function instant() { return origInstant(); });
     }
     if (origTimeZoneId) {
-      def(TNow, 'timeZoneId', function timeZoneId() { return tzName; });
-    }
-    if (origPlainDateTimeISO) {
-      def(TNow, 'plainDateTimeISO', function plainDateTimeISO(tzLike) {
-        return tzLike === undefined ? origPlainDateTimeISO(tzName) : origPlainDateTimeISO(tzLike);
+      def(TNow, 'timeZoneId', function timeZoneId() {
+        return geoOverrideActive() ? tzName : origTimeZoneId();
       });
     }
-    if (origPlainDateISO) {
-      def(TNow, 'plainDateISO', function plainDateISO(tzLike) {
-        return tzLike === undefined ? origPlainDateISO(tzName) : origPlainDateISO(tzLike);
+    /* 带时区参数的入口：未传时用当前伪时区（真实 IANA id 优先）；显式传入透传；
+       引擎级时区接管或位置关闭时保持原生。 */
+    function installTzEntry(name, orig) {
+      if (!orig) return;
+      def(TNow, name, function (tzLike) {
+        if (tzLike === undefined && geoOverrideActive()) return orig(tzName);
+        return orig.apply(null, arguments);
       });
     }
-    if (origPlainTimeISO) {
-      def(TNow, 'plainTimeISO', function plainTimeISO(tzLike) {
-        return tzLike === undefined ? origPlainTimeISO(tzName) : origPlainTimeISO(tzLike);
-      });
-    }
-    if (origZonedDateTimeISO) {
-      def(TNow, 'zonedDateTimeISO', function zonedDateTimeISO(tzLike) {
-        return tzLike === undefined ? origZonedDateTimeISO(tzName) : origZonedDateTimeISO(tzLike);
-      });
-    }
+    installTzEntry('plainDateTimeISO', origPlainDateTimeISO);
+    installTzEntry('plainDateISO', origPlainDateISO);
+    installTzEntry('plainTimeISO', origPlainTimeISO);
+    installTzEntry('zonedDateTimeISO', origZonedDateTimeISO);
+    // 非 ISO 入口（若引擎提供）：同样以伪时区为默认。
+    ['plainDateTime', 'plainDate', 'plainTime', 'zonedDateTime'].forEach(function (name) {
+      installTzEntry(name, bound(name));
+    });
 
     // ZonedDateTime.prototype.offset / offsetNanoseconds：透传原生值，仅做函数掩码。
     try {
@@ -1285,15 +1531,17 @@
   // 把「距当前 ≤10s 的 ISO datetime」改写为伪时区同一瞬间的挂钟表示。
   function rewriteIsoDateTimeText(text) {
     if (typeof text !== 'string' || text.indexOf('T') < 0) return text;
+    if (!geoOverrideActive()) return text;
     return text.replace(ISO_DATETIME_RE, function (match, y, mo, d, h, mi, s, frac, tz) {
       var epoch = Reflect.apply(nativeDateParse, NativeDate, [match]);
       if (!isFinite(epoch)) return match;
       if (Math.abs(epoch - NativeDate.now()) > NOW_THRESHOLD_MS) return match;
-      var local = new NativeDate(epoch + shiftMs);
+      var zoneOffset = offsetAtEpoch(epoch);
+      var local = new NativeDate(epoch + Math.round(zoneOffset * 60000));
       var out = local.getUTCFullYear() + '-' + pad2(local.getUTCMonth() + 1) + '-' + pad2(local.getUTCDate()) +
         'T' + pad2(local.getUTCHours()) + ':' + pad2(local.getUTCMinutes()) + ':' + pad2(local.getUTCSeconds());
       if (frac) out += '.' + frac;
-      return out + formatIsoOffset(offMinutes);
+      return out + formatIsoOffset(zoneOffset);
     });
   }
 
@@ -1390,9 +1638,11 @@
     var parseEast = emulatedOsOffset !== null ? emulatedOsOffset : engineEast;
     installScrubbedAccessor(proto, 'lastModified', function () {
       var raw = nativeLastModifiedGet.call(this); // 原生 brand check
+      if (!geoOverrideActive()) return raw;
       var epoch = parseNativeLastModified(raw, parseEast);
       if (epoch !== epoch) return raw;
-      var local = new NativeDate(epoch + shiftMs);
+      var zoneOffset = offsetAtEpoch(epoch);
+      var local = new NativeDate(epoch + Math.round(zoneOffset * 60000));
       return pad2(local.getUTCMonth() + 1) + '/' + pad2(local.getUTCDate()) + '/' + local.getUTCFullYear() +
         ' ' + pad2(local.getUTCHours()) + ':' + pad2(local.getUTCMinutes()) + ':' + pad2(local.getUTCSeconds());
     });
@@ -1416,7 +1666,6 @@
     var locale = String(zo.locale || '');
     var tzOffset = Number(zo.tzOffset) || 0;
     if (!isFinite(tzOffset)) tzOffset = 0;
-    var shiftMs = Math.round(tzOffset * 3600000);
     var offMinutes = tzOffset * 60;
     var RealDate = g.Date;
     var NativeDTF = g.Intl && g.Intl.DateTimeFormat;
@@ -1434,17 +1683,34 @@
       var alias = FRACTIONAL[String(mins)];
       return alias || 'UTC';
     }
-    var tzName = geoOn ? tzNameForMinutes(Math.round(tzOffset * 60)) : 'UTC';
-    // P2-GEO-01：Worker 同样自行比对引擎时区与载荷时区；一致则保持原生时间，仅做 locale 伪装。
+    function workerZoneValid(id) {
+      if (typeof id !== 'string' || !id || id.length > 64) return false;
+      if (typeof NativeDTF !== 'function') return false;
+      try { new NativeDTF('en-US', { timeZone: id }); return true; } catch (e) { return false; }
+    }
+    /* D2：载荷携带 IANA id（zo.timezone）时按 epoch 查偏移（含 DST）；否则退回旧固定偏移。 */
+    var zoneIana = geoOn && workerZoneValid(zo.timezone);
+    var zoneId = zoneIana ? zo.timezone : '';
+    var tzName = geoOn ? (zoneIana ? zoneId : tzNameForMinutes(Math.round(tzOffset * 60))) : 'UTC';
+    var fractionalAllowed = zo.fractionalOffset !== false;
+    // P2-GEO-01：Worker 同样自行比对引擎时区与载荷时区（含别名/ICU 规范化）；一致则保持原生时间，仅做 locale 伪装。
     var workerEngineTimezone = zo.engineTimezone === true;
     var workerEngineReportsZone = false;
     var injectTimezone = geoOn;
     if (geoOn && workerEngineTimezone && typeof NativeDTF === 'function') {
       try {
         var engineTz = new NativeDTF().resolvedOptions().timeZone || '';
-        workerEngineReportsZone = String(engineTz).toLowerCase() === String(tzName).toLowerCase() ||
-          ((String(engineTz).toLowerCase() === 'utc' || String(engineTz).toLowerCase() === 'etc/gmt') &&
-           (String(tzName).toLowerCase() === 'utc' || String(tzName).toLowerCase() === 'etc/gmt'));
+        var eq = function (a, b) {
+          a = String(a || '').toLowerCase(); b = String(b || '').toLowerCase();
+          if (a === b) return true;
+          var ua = a === 'utc' || a === 'etc/gmt' || a === 'etc/utc' || a === 'gmt';
+          var ub = b === 'utc' || b === 'etc/gmt' || b === 'etc/utc' || b === 'gmt';
+          return ua && ub;
+        };
+        workerEngineReportsZone = eq(engineTz, tzName);
+        if (!workerEngineReportsZone && zoneIana) {
+          try { workerEngineReportsZone = eq(engineTz, new NativeDTF('en-US', { timeZone: zoneId }).resolvedOptions().timeZone || ''); } catch (e2) {}
+        }
         injectTimezone = geoOn && !workerEngineReportsZone;
       } catch (e) { workerEngineReportsZone = false; injectTimezone = geoOn; }
     }
@@ -1558,6 +1824,70 @@
       var OParse = RealDate.parse, OUTC = RealDate.UTC, ONOW = RealDate.now;
       var SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
       var SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      var wCache = { zone: null, epoch: null, value: null, has: false };
+      function parseGmt(text) {
+        if (typeof text !== 'string') return null;
+        var s = text.trim();
+        if (s === 'GMT' || s === 'UTC') return 0;
+        var m = /^GMT([+-])(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?$/.exec(s);
+        if (!m) return null;
+        return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0) + Number(m[4] || 0) / 60);
+      }
+      function offsetAt(epoch) {
+        if (!zoneIana || !zoneId) return offMinutes;
+        var e = Number(epoch);
+        if (!isFinite(e)) return offMinutes;
+        if (wCache.has && wCache.zone === zoneId && wCache.epoch === e) return wCache.value;
+        var kinds = ['longOffset', 'shortOffset'];
+        for (var k = 0; k < kinds.length; k++) {
+          try {
+            var f = new NativeDTF('en-US', { timeZone: zoneId, timeZoneName: kinds[k] });
+            var parts = f.formatToParts(new RealDate(e));
+            for (var i = 0; i < parts.length; i++) {
+              if (parts[i].type === 'timeZoneName') {
+                var v = parseGmt(parts[i].value);
+                if (v !== null) { wCache.zone = zoneId; wCache.epoch = e; wCache.value = v; wCache.has = true; return v; }
+              }
+            }
+          } catch (err) {}
+        }
+        return offMinutes;
+      }
+      function shiftAt(epoch) { return Math.round(offsetAt(epoch) * 60000); }
+      function wallToEpoch(y, mo, d, h, mi, s, ms) {
+        var probe = new RealDate(0);
+        probe.setUTCFullYear(y, mo, d);
+        probe.setUTCHours(h, mi, s, ms);
+        return probe.getTime();
+      }
+      function epochFromWall(wallMs) {
+        if (wallMs !== wallMs) return NaN;
+        if (!zoneIana || !zoneId) return wallMs - shiftAt(wallMs);
+        var w = new RealDate(wallMs);
+        var y = w.getUTCFullYear(), mo = w.getUTCMonth(), d = w.getUTCDate(), h = w.getUTCHours(), mi = w.getUTCMinutes(), s = w.getUTCSeconds(), ms = w.getUTCMilliseconds();
+        var wall = wallToEpoch(y, mo, d, h, mi, s, ms);
+        var off1 = offsetAt(wall - Math.round(offMinutes * 60000));
+        var cand = wall - Math.round(off1 * 60000);
+        var off2 = offsetAt(cand);
+        var cand2 = wall - Math.round(off2 * 60000);
+        if (cand2 === cand) return cand;
+        function wallAt(ep) {
+          var ww = new RealDate(ep + Math.round(offsetAt(ep) * 60000));
+          return wallToEpoch(ww.getUTCFullYear(), ww.getUTCMonth(), ww.getUTCDate(), ww.getUTCHours(), ww.getUTCMinutes(), ww.getUTCSeconds(), ww.getUTCMilliseconds());
+        }
+        var w1 = wallAt(cand), w2 = wallAt(cand2);
+        if (w1 === wall && w2 === wall) return Math.min(cand, cand2);
+        if (w1 === wall) return cand;
+        if (w2 === wall) return cand2;
+        return wall - Math.round(off1 * 60000);
+      }
+      function epochFromArgs(args) {
+        var a = [];
+        for (var i = 0; i < args.length; i++) a.push(args[i]);
+        var wall = OUTC.apply(RealDate, a);
+        if (wall !== wall) return NaN;
+        return epochFromWall(wall);
+      }
       function formatGmtOffset(minutesEast) {
         var whole = Math.trunc(minutesEast);
         var sign = whole < 0 ? '-' : '+';
@@ -1573,17 +1903,35 @@
         } catch (e) {}
         return gmtOffset;
       }
-      function realEastAt(epochMs) { return -O.getTimezoneOffset.call(new RealDate(epochMs)); }
+      function realEastAt(epochMs) {
+        var v = null;
+        try {
+          var f = new NativeDTF('en-US', { timeZone: new NativeDTF().resolvedOptions().timeZone, timeZoneName: 'longOffset' });
+          var parts = f.formatToParts(new RealDate(epochMs));
+          for (var i = 0; i < parts.length; i++) if (parts[i].type === 'timeZoneName') { v = parseGmt(parts[i].value); break; }
+        } catch (e) {}
+        if (v === null) return -O.getTimezoneOffset.call(new RealDate(epochMs));
+        return v;
+      }
       function isAmbiguousDateString(str) {
         var s = str.trim();
         if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
         var hasTz = /Z$/i.test(s) || /\b(?:UTC|GMT)\b/i.test(str) || /[+-]\d{2}(?::?\d{2})?$/.test(s);
         return !hasTz;
       }
+      function computeAdjustment(parsedEpoch) {
+        var realEast = realEastAt(parsedEpoch);
+        if (!zoneIana || !zoneId) return Math.round((realEast - offMinutes) * 60000);
+        var realWest = -realEast;
+        var utcEpoch = parsedEpoch + realWest * 60000;
+        var spoofed = offsetAt(utcEpoch - offMinutes * 60000);
+        if (spoofed !== offMinutes) spoofed = offsetAt(utcEpoch - spoofed * 60000);
+        return Math.round((realEast - spoofed) * 60000);
+      }
       function parseWithShift(text) {
         var t = Reflect.apply(OParse, RealDate, [text]);
         if (t !== t || typeof text !== 'string' || !isAmbiguousDateString(text)) return t;
-        try { return t + Math.round((realEastAt(t) - offMinutes) * 60000); } catch (e) { return t; }
+        try { return t + computeAdjustment(t); } catch (e) { return t; }
       }
       var getterMap = { getFullYear: 'getUTCFullYear', getMonth: 'getUTCMonth', getDate: 'getUTCDate', getDay: 'getUTCDay', getHours: 'getUTCHours', getMinutes: 'getUTCMinutes', getSeconds: 'getUTCSeconds', getMilliseconds: 'getUTCMilliseconds' };
       Object.keys(getterMap).forEach(function (name) {
@@ -1591,18 +1939,19 @@
         def(DP, name, function () {
           var t = O.getTime.call(this);
           if (t !== t) return NaN;
-          return new RealDate(t + shiftMs)[utc]();
+          return new RealDate(t + shiftAt(t))[utc]();
         });
       });
       def(DP, 'getYear', function getYear() {
         var t = O.getTime.call(this);
         if (t !== t) return NaN;
-        return new RealDate(t + shiftMs).getUTCFullYear() - 1900;
+        return new RealDate(t + shiftAt(t)).getUTCFullYear() - 1900;
       });
       def(DP, 'getTimezoneOffset', function getTimezoneOffset() {
         var t = O.getTime.call(this);
         if (t !== t) return NaN;
-        var r = -offMinutes;
+        var r = -offsetAt(t);
+        if (!fractionalAllowed) r = Math.trunc(r);
         return r === 0 ? 0 : r;
       });
       var setterMap = { setFullYear: 'setUTCFullYear', setMonth: 'setUTCMonth', setDate: 'setUTCDate', setHours: 'setUTCHours', setMinutes: 'setUTCMinutes', setSeconds: 'setUTCSeconds', setMilliseconds: 'setUTCMilliseconds' };
@@ -1611,38 +1960,40 @@
         def(DP, name, function () {
           var t = O.getTime.call(this);
           if (t !== t) return NaN;
-          var tmp = new RealDate(t + shiftMs);
+          var tmp = new RealDate(t + shiftAt(t));
           tmp[utc].apply(tmp, arguments);
           var nt = tmp.getTime();
           if (nt !== nt) { O.setTime.call(this, NaN); return NaN; }
-          return O.setTime.call(this, nt - shiftMs);
+          var epoch = epochFromWall(nt);
+          if (epoch !== epoch) { O.setTime.call(this, NaN); return NaN; }
+          return O.setTime.call(this, epoch);
         });
       });
       def(DP, 'toDateString', function toDateString() {
         var epoch = O.getTime.call(this);
         if (epoch !== epoch) return O.toDateString.call(this);
-        var local = new RealDate(epoch + shiftMs);
+        var local = new RealDate(epoch + shiftAt(epoch));
         return SHORT_DAYS[local.getUTCDay()] + ' ' + SHORT_MONTHS[local.getUTCMonth()] + ' ' + pad2(local.getUTCDate()) + ' ' + local.getUTCFullYear();
       });
       def(DP, 'toTimeString', function toTimeString() {
         var epoch = O.getTime.call(this);
         if (epoch !== epoch) return O.toTimeString.call(this);
-        var local = new RealDate(epoch + shiftMs);
-        var gmtOffset = formatGmtOffset(offMinutes);
+        var local = new RealDate(epoch + shiftAt(epoch));
+        var gmtOffset = formatGmtOffset(offsetAt(epoch));
         return pad2(local.getUTCHours()) + ':' + pad2(local.getUTCMinutes()) + ':' + pad2(local.getUTCSeconds()) + ' ' + gmtOffset + ' (' + longNameFor(epoch, gmtOffset) + ')';
       });
       def(DP, 'toString', function toString() {
         var epoch = O.getTime.call(this);
         if (epoch !== epoch) return O.toString.call(this);
-        var local = new RealDate(epoch + shiftMs);
-        var gmtOffset = formatGmtOffset(offMinutes);
+        var local = new RealDate(epoch + shiftAt(epoch));
+        var gmtOffset = formatGmtOffset(offsetAt(epoch));
         return SHORT_DAYS[local.getUTCDay()] + ' ' + SHORT_MONTHS[local.getUTCMonth()] + ' ' + pad2(local.getUTCDate()) + ' ' + local.getUTCFullYear() + ' ' +
           pad2(local.getUTCHours()) + ':' + pad2(local.getUTCMinutes()) + ':' + pad2(local.getUTCSeconds()) + ' ' + gmtOffset + ' (' + longNameFor(epoch, gmtOffset) + ')';
       });
       var parseOverride = function parse(text) {
         var t = Reflect.apply(OParse, RealDate, [text]);
         if (t !== t || typeof text !== 'string' || !isAmbiguousDateString(text)) return t;
-        try { return t + Math.round((realEastAt(t) - offMinutes) * 60000); } catch (e) { return t; }
+        try { return t + computeAdjustment(t); } catch (e) { return t; }
       };
       if (antiFp) { parseOverride = strip(parseOverride, 'parse', 1); masked.set(parseOverride, 'parse'); }
       var DateOverride = function (year, month, date, hours, minutes, seconds, ms) {
@@ -1657,7 +2008,7 @@
         }
         var args = [];
         for (var i = 0; i < n; i++) args.push(arguments[i]);
-        return Reflect.construct(RealDate, [OUTC.apply(RealDate, args) - shiftMs], newTarget);
+        return Reflect.construct(RealDate, [epochFromArgs(args)], newTarget);
       };
       nameFn(DateOverride, 'Date', 7);
       // mirror Date 形状
@@ -1752,17 +2103,37 @@
         });
       } catch (e) {}
     }
-    // ---- Temporal.Now ----
+    // ---- Temporal.Now（D2：真实 IANA id；instant 仅掩码透传不传时区；补齐全部入口） ----
     if (injectTimezone && g.Temporal && g.Temporal.Now && typeof g.Temporal.Now === 'object') {
       var TNow = g.Temporal.Now;
-      ['instant', 'plainDateTime', 'plainDateTimeISO', 'zonedDateTime', 'zonedDateTimeISO'].forEach(function (name) {
+      var origNowTemporal = {};
+      ['instant', 'timeZoneId', 'plainDateTime', 'plainDateTimeISO', 'plainDate', 'plainDateISO',
+        'plainTime', 'plainTimeISO', 'zonedDateTime', 'zonedDateTimeISO'].forEach(function (name) {
         var nativeFn = TNow[name];
         if (typeof nativeFn !== 'function') return;
-        def(TNow, name, function (timeZoneLike) {
-          var tzArg = timeZoneLike === undefined ? tzName : timeZoneLike;
-          return Reflect.apply(nativeFn, this, [tzArg]);
-        });
+        origNowTemporal[name] = nativeFn;
+        if (name === 'instant') {
+          def(TNow, 'instant', function instant() { return nativeFn(); });
+        } else if (name === 'timeZoneId') {
+          def(TNow, 'timeZoneId', function timeZoneId() { return tzName; });
+        } else {
+          def(TNow, name, function (timeZoneLike) {
+            return timeZoneLike === undefined ? Reflect.apply(nativeFn, TNow, [tzName]) : Reflect.apply(nativeFn, TNow, arguments);
+          });
+        }
       });
+      try {
+        var ZDTw = g.Temporal.ZonedDateTime;
+        var zproto = ZDTw && ZDTw.prototype;
+        if (zproto) {
+          ['offsetNanoseconds', 'offset'].forEach(function (key) {
+            var d = Object.getOwnPropertyDescriptor(zproto, key);
+            if (!d || typeof d.get !== 'function') return;
+            var nativeGet = d.get;
+            getter(zproto, key, function () { return nativeGet.call(this); });
+          });
+        }
+      } catch (e) {}
     }
     // ---- navigator.language(s) ----
     if (localeOn && locale) {
@@ -1809,19 +2180,36 @@
     return etldPlus1(ha) === etldPlus1(hb);
   }
 
+  /* D1：按当前 state 生成 Worker 载荷前缀（热更新时重建；已安装的 wrapper 读取最新 workerShimSource）。 */
+  function buildWorkerShimSource() {
+    var payload = JSON.stringify({
+      enabled: geoOn, lat: lat, lng: lng, accuracy: acc, tzOffset: off, timezone: (zoneIsIana && zoneId) ? zoneId : '',
+      localeEnabled: localeOn, locale: locale, antiFingerprint: antiFp, engineTimezone: engineTimezone,
+      fractionalOffset: nativeFractionalOffset !== false
+    });
+    return '(function(zo){(' + nativeFunctionToString.call(spoofWorkerMain) + ')(zo);})(' + payload + ');\n';
+  }
+  var invalidateWorkerUrlCache = null;
+  /* 刷新已安装 Worker 包装层的载荷（不重复包装 URL/Worker）；缓存失效，下一次构造重新合成。 */
+  function refreshWorkerShim() {
+    if (!workerScopeInstalled) return false;
+    workerShimWanted = !!(cfg.workerEnabled !== false && (geoOn || localeOn));
+    workerShimSource = workerShimWanted ? buildWorkerShimSource() : null;
+    try { if (invalidateWorkerUrlCache) invalidateWorkerUrlCache(); } catch (e) {}
+    return true;
+  }
+
   function installWorkerScopeShim(win) {
     win = win || globalObj;
-    var payload = JSON.stringify({
-      enabled: geoOn, lat: lat, lng: lng, accuracy: acc, tzOffset: off, localeEnabled: localeOn,
-      locale: locale, antiFingerprint: antiFp, engineTimezone: engineTimezone
-    });
-    var shim = '(function(zo){(' + nativeFunctionToString.call(spoofWorkerMain) + ')(zo);})(' + payload + ');\n';
-
+    workerShimSource = buildWorkerShimSource();
+    workerShimWanted = true;
+    if (workerScopeInstalled) return;
     var NativeBlob = typeof win.Blob === 'function' ? win.Blob : null;
     var NativeURL = typeof win.URL === 'function' ? win.URL : null;
     var NativeUint8Array = typeof win.Uint8Array === 'function' ? win.Uint8Array : null;
     var nativeAtob = typeof win.atob === 'function' ? win.atob : null;
     if (!NativeBlob || !NativeURL || typeof NativeURL.createObjectURL !== 'function') return;
+    workerScopeInstalled = true;
 
     var pageHref = 'about:blank';
     try { pageHref = win.location.href; } catch (e) {}
@@ -1871,14 +2259,15 @@
           var bin = decoder.call(win, decodeURIComponent(data.replace(/\s+/g, '')));
           var bytes = new NativeUint8Array(bin.length);
           for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 255;
-          return new NativeBlob([shim, bytes], { type: 'text/javascript' });
+          return new NativeBlob([workerShimSource, bytes], { type: 'text/javascript' });
         }
         var text = decodeURIComponent(data);
-        return new NativeBlob([shim, text], { type: 'text/javascript' });
+        return new NativeBlob([workerShimSource, text], { type: 'text/javascript' });
       } catch (e) { return null; }
     }
 
     var workerUrlCache = new Map();
+    invalidateWorkerUrlCache = function () { workerUrlCache.clear(); };
     // 返回可直接交给原生 Worker 的 URL；null 表示不包装（走原生）。
     function resolvePatchedWorkerUrl(rawUrl) {
       if (typeof rawUrl !== 'string') return null;
@@ -1898,7 +2287,7 @@
         // blob URL 缓存：仅对可追溯来源的 page blob 拼接 shim；否则原样放行。
         var tracked = trackedBlobUrls.get(abs) || trackedBlobUrls.get(rawUrl);
         if (!tracked) return null;
-        var composed = new NativeBlob([shim, tracked], { type: 'text/javascript' });
+        var composed = new NativeBlob([workerShimSource, tracked], { type: 'text/javascript' });
         var composedUrl = Reflect.apply(nativeCreateObjectURL, NativeURL, [composed]);
         workerUrlCache.set(rawUrl, composedUrl);
         composedBlobUrls.set(String(composedUrl), composed);
@@ -1920,6 +2309,7 @@
       var Wrapped = function (url, options) {
         var newTarget = new.target;
         if (newTarget === undefined) return Native(url, options); // 保留原生 TypeError
+        if (!workerShimWanted || !workerShimSource) return Reflect.construct(Native, [url, options], newTarget);
         // module worker 依赖相对 import，blob 化会破坏解析 → 原样放行。
         if (options && typeof options === 'object' && options.type === 'module') {
           return Reflect.construct(Native, [url, options], newTarget);
@@ -1935,7 +2325,7 @@
     }
     wrapWorkerCtor('Worker');
     wrapWorkerCtor('SharedWorker');
-    flushWorkerRelay(shim);
+    flushWorkerRelay(workerShimSource);
   }
 
   /* P3-GEO-04：设置到达前由 geospoof-worker-relay.js 接住的早 Worker，现在收到载荷前缀并嵌套启动页面代码。 */
@@ -1950,20 +2340,42 @@
   /* ======================================================================
    * P1-GEO-05 WebRTC：iceServers 清空 + relay + getStats 地址剥离 + webkit 别名
    * ==================================================================== */
-  var liveConfigEl = null;
-  function readLiveConfig() {
+  /* 配置节点读取：DOM 是 content script 写入的唯一来源；解析失败回退内存 cfg。 */
+  function parseConfigJson(text) {
+    if (typeof text !== 'string' || !text) return null;
     try {
-      var cur = document.getElementById('zeroomega-geo-config');
-      if (cur && typeof cur.textContent === 'string' && cur.textContent) {
-        var parsed = JSON.parse(cur.textContent);
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
+      var p = JSON.parse(text);
+      return p && typeof p === 'object' ? p : {};
+    } catch (e) { return null; }
+  }
+  function readConfigText() {
+    try {
+      var doc = (typeof document !== 'undefined' && document) ? document : null;
+      var cur = doc && typeof doc.getElementById === 'function' ? doc.getElementById(CONFIG_ELEMENT_ID) : null;
+      if (cur && typeof cur.textContent === 'string') return cur.textContent;
     } catch (e) {}
+    return null;
+  }
+  function readLiveConfig() {
+    var parsed = parseConfigJson(readConfigText());
+    if (parsed !== null) return parsed;
     return cfg;
   }
-  function webrtcEnabledNow() {
-    try { return readLiveConfig().webrtcEnabled === true; } catch (e) { return false; }
+  function syncConfigDom() {
+    try {
+      var doc = (typeof document !== 'undefined' && document) ? document : null;
+      var cur = doc && typeof doc.getElementById === 'function' ? doc.getElementById(CONFIG_ELEMENT_ID) : null;
+      if (cur && typeof cur === 'object') cur.textContent = JSON.stringify(cfg);
+    } catch (e) {}
   }
+  function webrtcEnabledNow() {
+    try {
+      var live = readConfigJsonOrNull();
+      if (live !== null && typeof live.webrtcEnabled === 'boolean') return live.webrtcEnabled === true;
+      return cfg.webrtcEnabled === true;
+    } catch (e) { return false; }
+  }
+  function readConfigJsonOrNull() { return parseConfigJson(readConfigText()); }
 
   function buildBlockingConfig(configuration) {
     var conf = {};
@@ -1976,9 +2388,20 @@
     return conf;
   }
 
-  var STRIP_STATS_FIELDS = ['address', 'ip', 'relatedAddress'];
-  function scrubLocalCandidate(stat) {
-    if (!stat || typeof stat !== 'object' || stat.type !== 'local-candidate') return stat;
+  /* D3 geo 7.1：getStats 全类脱敏。
+     - local-candidate 一律剥离地址字段（保留 port/candidateType/protocol）；
+     - candidate-pair 自身若内嵌地址字段也剥离；
+     - remote-inbound-rtp / remote-outbound-rtp 的 ip/address 清空；
+     - remote-candidate：被任一 candidate-pair（localCandidateId/remoteCandidateId）引用的条目剥离地址
+       （未被引用的独立 remote-candidate 保持原样，兼容既有行为断言）。 */
+  var STRIP_STATS_FIELDS = ['address', 'ip', 'relatedAddress', 'relatedIp', 'remoteAddress', 'localAddress'];
+  var STATS_ALWAYS_SCRUB_TYPES = { 'local-candidate': true, 'candidate-pair': true, 'remote-inbound-rtp': true, 'remote-outbound-rtp': true };
+  function scrubCandidateStat(stat, referenced) {
+    if (!stat || typeof stat !== 'object') return stat;
+    var type = stat.type;
+    var shouldScrub = STATS_ALWAYS_SCRUB_TYPES[type] === true;
+    if (!shouldScrub && type === 'remote-candidate' && referenced === true) shouldScrub = true;
+    if (!shouldScrub) return stat;
     var stillHas = false;
     for (var i = 0; i < STRIP_STATS_FIELDS.length; i++) {
       var k = STRIP_STATS_FIELDS[i];
@@ -2002,10 +2425,23 @@
         for (var i = 0; i < keys.length; i++) entries.push([keys[i], report[keys[i]]]);
       }
     } catch (e) { return report; }
+    // 第一遍：收集被 candidate-pair 引用的候选 id。
+    var referencedIds = {};
+    for (var a = 0; a < entries.length; a++) {
+      var st = entries[a][1];
+      if (!st || typeof st !== 'object' || st.type !== 'candidate-pair') continue;
+      try {
+        if (typeof st.localCandidateId === 'string' && st.localCandidateId) referencedIds[st.localCandidateId] = true;
+        if (typeof st.remoteCandidateId === 'string' && st.remoteCandidateId) referencedIds[st.remoteCandidateId] = true;
+      } catch (e) {}
+    }
     var fallback = null;
     for (var j = 0; j < entries.length; j++) {
       var key = entries[j][0], stat = entries[j][1];
-      var cleaned = scrubLocalCandidate(stat);
+      if (!stat || typeof stat !== 'object') continue;
+      var statId = '';
+      try { statId = typeof stat.id === 'string' ? stat.id : String(key); } catch (e) {}
+      var cleaned = scrubCandidateStat(stat, referencedIds[statId] === true || referencedIds[key] === true);
       if (cleaned !== stat) {
         var replaced = false;
         try {
@@ -2143,7 +2579,45 @@
   function installDomInsertionWrapping() {
     var win = globalObj;
     if (!geoOn || !win) return;
-    function scan(root) { try { walkResultTextNodes(root); } catch (e) {} }
+    /* D3 geo 8.5：插入后同步扫描子树中的 iframe 并 patch（不再等页面首次访问 contentWindow）；
+       随后仍做 XSLT ISO 文本改写。 */
+    function patchIframeElement(el) {
+      if (!el || typeof el !== 'object') return;
+      try {
+        var w = el.contentWindow;
+        if (w) patchIframeWindow(w);
+      } catch (e) {}
+    }
+    function scanIframes(root) {
+      if (!root || typeof root !== 'object') return;
+      var rootTag = '';
+      try { rootTag = root.tagName ? String(root.tagName).toUpperCase() : ''; } catch (e) {}
+      if (rootTag === 'IFRAME') patchIframeElement(root);
+      var list = null;
+      try { if (typeof root.querySelectorAll === 'function') list = root.querySelectorAll('iframe'); } catch (e) {}
+      if (list && typeof list.length === 'number') {
+        for (var i = 0; i < list.length; i++) patchIframeElement(list[i]);
+        return;
+      }
+      // 精简 DOM（无 querySelectorAll）：深度优先找到所有 iframe 元素。
+      var stack = [root];
+      var guard = 0;
+      while (stack.length && guard++ < 200000) {
+        var node = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        var tag = '';
+        try { tag = node.tagName ? String(node.tagName).toUpperCase() : ''; } catch (e) {}
+        if (node !== root && tag === 'IFRAME') { patchIframeElement(node); continue; }
+        var kids = node.childNodes;
+        if (kids && typeof kids.length === 'number') {
+          for (var k = kids.length - 1; k >= 0; k--) stack.push(kids[k]);
+        }
+      }
+    }
+    function scan(root) {
+      try { scanIframes(root); } catch (e) {}
+      try { walkResultTextNodes(root); } catch (e) {}
+    }
     function callAfter(obj, name, after) {
       try {
         var d = Object.getOwnPropertyDescriptor(obj, name);
@@ -2219,14 +2693,20 @@
   }
 
   /* ======================================================================
-   * 安装顺序（masking/toString 已在顶部安装）
+   * D1：热更新 —— applyConfig 整体应用新配置（boot 一次；geospoof:config 事件再次调用）
    * ==================================================================== */
-  if (geoOn) {
+  var geoInstallAttempted = false;
+  var localeInstallAttempted = false;
+  var localeMethodAttempted = false;
+
+  function installGeoLayerOnce() {
+    if (geoInstallAttempted) return;
+    geoInstallAttempted = true;
     try { installGeolocation(); } catch (e) {}
     try { installPermissions(); } catch (e) {}
-    // P2-GEO-01：引擎已报告目标时区时保持 Date/Temporal 原生，避免注入层二次平移。
-    if (injectTimezone) { try { installTimezone(); } catch (e) {} }
-    if (injectTimezone) { try { installTemporal(); } catch (e) {} }
+    // 引擎级时区接管与否在覆盖内部按 geoOverrideActive() 动态判断（支持热更新切换）。
+    try { installTimezone(); } catch (e) {}
+    try { installTemporal(); } catch (e) {}
     try { installLastModifiedOverride(); } catch (e) {}
     try {
       var XsltCtor = typeof XSLTProcessor === 'function' ? XSLTProcessor : null;
@@ -2234,34 +2714,107 @@
     } catch (e) {}
     try { installDomInsertionWrapping(); } catch (e) {}
   }
-  if (geoOn || (localeOn && locale)) {
+  function installLocaleLayerOnce() {
+    if (localeInstallAttempted) return;
+    localeInstallAttempted = true;
     try { installDateLocaleFormatters(); } catch (e) {}
     try { installIntl(); } catch (e) {}
   }
-  if (localeOn && locale) {
+  function installLocaleMethodLayerOnce() {
+    if (localeMethodAttempted) return;
+    localeMethodAttempted = true;
     try { installLocaleMethods(); } catch (e) {}
-  }
-
-  /* ---------- navigator.language / languages：访问器形状（P1-GEO-04 / P1-GEO-07） ---------- */
-  if (localeOn && locale) {
-    var langs = [locale];
-    var primary = locale.split('-')[0];
-    if (primary && primary !== locale) langs.push(primary);
     try {
-      installScrubbedAccessor(navigator, 'language', function () { return locale; });
-      installScrubbedAccessor(navigator, 'languages', function () { return langs.slice(); });
+      if (typeof navigator !== 'undefined' && navigator) {
+        installScrubbedAccessor(navigator, 'language', function () { return locale; });
+        installScrubbedAccessor(navigator, 'languages', function () {
+          var out = [locale];
+          var primary = locale.split('-')[0];
+          if (primary && primary !== locale) out.push(primary);
+          return out;
+        });
+      }
     } catch (e) {}
   }
 
-  /* ---------- Worker 作用域（P1-GEO-06） ---------- */
-  if (cfg.workerEnabled !== false && (geoOn || localeOn)) {
-    try { installWorkerScopeShim(); } catch (e) {}
-  } else {
-    // 不伪装 worker：也要放行设置到达前被中继接住的早 Worker（以未打补丁的页面代码启动）。
-    try { flushWorkerRelay(''); } catch (e) {}
+  /* 可选：cfg.precisionCadence 为 hour/day 时页内节拍在 applyConfig 中建立；session 由广播驱动。 */
+  function applyConfig(nextCfg, opts) {
+    var c = (nextCfg && typeof nextCfg === 'object') ? nextCfg : {};
+    cfg = c;
+    geoOn = c.enabled === true;
+    localeOn = c.localeEnabled === true;
+    webrtcOn = c.webrtcEnabled === true;
+    antiFp = c.antiFingerprint !== false;
+    preservePrompt = c.preserveGeolocationPrompt === true;
+    locale = typeof c.locale === 'string' ? c.locale : '';
+    if (localeOn && (!locale || !engineSupportsLocale(locale))) localeOn = false;
+    engineTimezone = c.engineTimezone === true;
+    var zs = deriveZoneState(c);
+    zoneId = zs.zone; zoneIsIana = zs.iana; offMinutes = zs.offMinutes; tzName = zs.tzName;
+    off = offMinutes / 60;
+    shiftMs = Math.round(off * HOUR);
+    tzOffsetCache.has = false;
+    padded = null;
+    lat = toNum(c.lat, 0);
+    lng = toNum(c.lng, 0);
+    acc = toNum(c.accuracy, 45);
+    engineReportsZone = !!(geoOn && engineTimezone && engineReportsTargetZone(tzName));
+    injectTimezone = geoOn && !engineReportsZone;
+    // 精度/随机化从配置中心重算；小时/每日档重挂页内节拍到下一桶边界。
+    applyPrecisionAt(NativeDate.now());
+    schedulePrecisionRollover();
+    if (!opts || opts.syncDom !== false) syncConfigDom();
+    // 安装/刷新各覆盖层（幂等；首次热激活也可安装）。
+    if (geoOn) installGeoLayerOnce();
+    if (geoOn || localeOn) installLocaleLayerOnce();
+    if (localeOn && locale) installLocaleMethodLayerOnce();
+    // Worker 包装层：需要时安装或刷新载荷；已安装但关闭时置空载荷（wrapper 透传原生）。
+    var wantWorker = cfg.workerEnabled !== false && (geoOn || localeOn);
+    if (wantWorker) {
+      if (!workerScopeInstalled) { try { installWorkerScopeShim(); } catch (e) {} }
+      else refreshWorkerShim();
+    } else if (workerScopeInstalled) {
+      refreshWorkerShim();
+    } else {
+      // 不伪装 worker：也要放行设置到达前被中继接住的早 Worker（以未打补丁的页面代码启动）。
+      try { flushWorkerRelay(''); } catch (e) {}
+    }
+    return cfg;
   }
 
-  /* ---------- WebRTC（P1-GEO-05）：始终安装 wrapper，开关按连接懒读 ---------- */
+  /* 内容脚本写入新 #geo-config 文本后 dispatch CustomEvent('geospoof:config')（detail.cfg 可选）。 */
+  function handleConfigEvent(ev) {
+    var next = null;
+    try {
+      if (ev && ev.detail && ev.detail.cfg && typeof ev.detail.cfg === 'object') next = ev.detail.cfg;
+    } catch (e) {}
+    if (!next) {
+      var parsed = parseConfigJson(readConfigText());
+      if (parsed !== null) next = parsed;
+    }
+    if (!next) next = readLiveConfig();
+    try { applyConfig(next, { hot: true, syncDom: false }); } catch (e) {}
+  }
+  if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+    try { document.addEventListener('geospoof:config', handleConfigEvent, false); } catch (e) {}
+    try { document.addEventListener('geospoof:apply', handleConfigEvent, false); } catch (e) {}
+  }
+  try {
+    Object.defineProperty(globalObj, '__zoGeoSpoof', {
+      value: {
+        applyConfig: function (next) { return applyConfig(next, { hot: true }); },
+        getConfig: function () { return cfg; }
+      },
+      writable: false, enumerable: false, configurable: true
+    });
+  } catch (e) {}
+
+  /* ======================================================================
+   * 安装顺序（masking/toString 已在顶部安装）
+   * ==================================================================== */
+  try { applyConfig(cfg, { initial: true, syncDom: false }); } catch (e) {}
+
+  /* ---------- WebRTC（P1-GEO-05 / D3）：始终安装 wrapper，开关按连接懒读（WebRTC-only 也可激活） ---------- */
   try { installWebRTC(); } catch (e) {}
 
   /* ---------- P3-GEO-03：iframe realm 引导（F6 访问器名 / F7 继承 / F8 iframe Worker） ---------- */

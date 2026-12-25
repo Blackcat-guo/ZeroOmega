@@ -30,15 +30,15 @@ module.exports = class Inspect
       "ftp://*/*"
     ]
 
-    ### Not so useful...
+    # T11：旧路径（无 SW 控制面，如 Firefox/测试）同样创建 inspectPage，与
+    # background_preload 的四个菜单保持一致；onclick 由 background 的
+    # contextMenus.onClicked 统一分发到 @inspect。
     chrome.contextMenus.create({
       id: 'inspectPage'
       title: chrome.i18n.getMessage('contextMenu_inspectPage')
       contexts: ['page']
-      onclick: @inspect.bind(this)
       documentUrlPatterns: webResource
     })
-    ###
 
     chrome.contextMenus.create({
       id: 'inspectFrame'
@@ -83,7 +83,7 @@ module.exports = class Inspect
     @_enabled = false
 
   propForMenuItem:
-    #'inspectPage': 'pageUrl'
+    'inspectPage': 'pageUrl'
     'inspectFrame': 'frameUrl'
     'inspectLink': 'linkUrl'
     'inspectElement': 'srcUrl'

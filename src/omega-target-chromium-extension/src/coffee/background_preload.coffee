@@ -4,10 +4,12 @@ if not globalThis.window
 window.UglifyJS_NoUnsafeEval = true
 globalThis.startupCheck = undefined
 
-# P1-ZO-12：检查菜单（inspectFrame / inspectLink / inspectElement）在 Service Worker
-# 启动时与动作菜单一起重建，默认显示（-showInspectMenu 默认 true）；Options 就绪后
-# 由 Inspect.enable()/disable() 通过这里的全局控制面校正可见性，避免 duplicate id。
-INSPECT_MENU_IDS = ['inspectFrame', 'inspectLink', 'inspectElement']
+# P1-ZO-12：检查菜单（inspectPage / inspectFrame / inspectLink / inspectElement）在
+# Service Worker 启动时与动作菜单一起重建，默认显示（-showInspectMenu 默认 true）；
+# Options 就绪后由 Inspect.enable()/disable() 通过这里的全局控制面校正可见性，避免
+# duplicate id。T11：补回上游的 inspectPage（contexts:['page']），使右键「检查此页面」
+# 在 Chrome 构建可达（background.coffee 的 contextMenus 分发早已包含 inspectPage）。
+INSPECT_MENU_IDS = ['inspectPage', 'inspectFrame', 'inspectLink', 'inspectElement']
 inspectMenusShown = false
 inspectMenuSpecs = ->
   webResource = [
@@ -16,6 +18,12 @@ inspectMenuSpecs = ->
     "ftp://*/*"
   ]
   [
+    {
+      id: 'inspectPage'
+      title: chrome.i18n.getMessage('contextMenu_inspectPage')
+      contexts: ['page']
+      documentUrlPatterns: webResource
+    }
     {
       id: 'inspectFrame'
       title: chrome.i18n.getMessage('contextMenu_inspectFrame')
@@ -78,7 +86,7 @@ initContextMenu = ->
   })
   chrome.contextMenus.create({
     id: 'reload'
-    title: chrome.i18n.getMessage('popup_Reload')
+    title: chrome.i18n.getMessage('popup_reload')
     contexts: ["action"]
   })
   if !!globalThis.localStorage
@@ -88,7 +96,7 @@ initContextMenu = ->
       contexts: ["action"]
     })
 
-  # P1-ZO-12：三个检查菜单随 SW 启动创建（同一 removeAll 之后，无重复 id）。
+  # P1-ZO-12：四个检查菜单随 SW 启动创建（同一 removeAll 之后，无重复 id）。
   showInspectMenus()
   globalThis.zeroInspectMenuControl =
     created: true

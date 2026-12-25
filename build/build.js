@@ -13,6 +13,14 @@ function rmrf(p){ if(fs.existsSync(p)) fs.rmSync(p, {recursive:true, force:true}
 function mkdirp(p){ fs.mkdirSync(p, {recursive:true}); }
 function copyDir(src, dst){ mkdirp(dst); for(const e of fs.readdirSync(src,{withFileTypes:true})){ const s=path.join(src,e.name), d=path.join(dst,e.name); if(e.isDirectory()) copyDir(s,d); else fs.copyFileSync(s,d);} }
 function copyFile(src,dst){ mkdirp(path.dirname(dst)); fs.copyFileSync(src,dst); }
+// T11：可选的新模块（并行开发中可能尚未落地）。存在则复制到指定 dist 相对路径；
+// 缺失时打印警告但不使构建失败，便于跨包集成时先验证其余产物。
+function copyIfExists(relSrc, relDst){
+  const src = path.join(ROOT, relSrc);
+  if(!fs.existsSync(src)){ console.warn('WARN missing (skipped): ' + relSrc); return false; }
+  copyFile(src, path.join(DIST, relDst));
+  return true;
+}
 
 // ---------- 1. 清理 ----------
 rmrf(DIST); mkdirp(DIST);
@@ -34,6 +42,8 @@ compile(path.join(extCoffeeDir,'omega_debug.coffee'), 'omega_debug.js');
 compile(path.join(extCoffeeDir,'geo_debugger.coffee'), 'geo_debugger.js');
 // P3-GEO-02：VPN 同步（公网 IP / 地理定位 / 九步闸门）；独立编译，由 x-background.js 在 background.js 前加载。
 compile(path.join(extCoffeeDir,'vpn_sync.coffee'), 'vpn_sync.js');
+// T11（GEO F1/F2）：已打开标签页热更新广播 + 一次性精度节拍钟；x-background.js 在 background.js 前加载。
+compile(path.join(extCoffeeDir,'geo_fanout.coffee'), 'geo_fanout.js');
 compile(path.join(extCoffeeDir,'background.coffee'), 'background.js');
 compile(path.join(extCoffeeDir,'log_error.coffee'), 'log_error.js');
 
@@ -95,6 +105,8 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     // ---------- 8. UI ----------
     copyFile(path.join(ROOT,'ui/popup.html'), path.join(DIST,'popup/index.html'));
     copyFile(path.join(ROOT,'ui/popup.js'), path.join(DIST,'popup/js/popup.js'));
+    // T11（t8/C 包）：弹窗键盘快捷键纯函数表；popup.html 以 js/popup_keys.js 加载（仅 dist 下解析）。
+    copyIfExists('ui/popup_keys.js', 'popup/js/popup_keys.js');
     // P3-X01：界面国际化（i18n）字典；选项页加载 js/i18n.js，弹窗加载 popup/js/i18n.js（同一份源码）。
     copyFile(path.join(ROOT,'ui/i18n.js'), path.join(DIST,'js/i18n.js'));
     copyFile(path.join(ROOT,'ui/i18n.js'), path.join(DIST,'popup/js/i18n.js'));
@@ -105,19 +117,30 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     copyFile(path.join(ROOT,'ui/temp_rules.js'), path.join(DIST,'popup/temp_rules/js/temp_rules.js'));
     copyFile(path.join(ROOT,'ui/options.html'), path.join(DIST,'options.html'));
     copyFile(path.join(ROOT,'ui/options.js'), path.join(DIST,'options.js'));
+    // T11（W1 自动切换规则集导入）：纯函数解析/导出模块（options.html 以 rule-import.js 加载；后台 options 也 require 同一份源码）。
+    copyIfExists('ui/rule-import.js', 'rule-import.js');
     // P2-GEO-04：选项页城市搜索（Nominatim 客户端 + 结果 UI），由 options.html 在 options.js 之前加载
     copyFile(path.join(ROOT,'ui/geospoof-search.js'), path.join(DIST,'geospoof-search.js'));
-    // P3-GEO-09：match 模式的静态时区→语言映射表；内容脚本清单里按顺序先行加载。
+    // T11（GEO F1/G3）：时区→语言映射表、令牌分类模块（由内容脚本清单按顺序先行加载）。
     copyFile(path.join(ROOT,'ui/geospoof-locale-map.js'), path.join(DIST,'geospoof-locale-map.js'));
+    copyIfExists('ui/geospoof-tokens.js', 'geospoof-tokens.js');
     copyFile(path.join(ROOT,'ui/geospoof-content.js'), path.join(DIST,'geospoof-content.js'));
-    // P3-GEO-09：match 模式静态映射表（内容脚本按清单顺序先于 geospoof-content.js 加载）。
-    copyFile(path.join(ROOT,'ui/geospoof-locale-map.js'), path.join(DIST,'geospoof-locale-map.js'));
+    // T11（GEO G4）：站点组 / 外链列表纯函数模块（后台模块 require 源码；dist 副本供选项页/诊断页直接加载）。
+    copyIfExists('ui/geospoof-sitegroups.js', 'geospoof-sitegroups.js');
+    copyIfExists('ui/geospoof-listformats.js', 'geospoof-listformats.js');
     // P3-GEO-01：精度纯函数模块（background import 与测试直接使用）；页面主世界脚本在构建时内联同一份源码。
     copyFile(path.join(ROOT,'ui/geospoof-precision.js'), path.join(DIST,'geospoof-precision.js'));
-copyFile(path.join(ROOT,'ui/geospoof-worker-relay.js'), path.join(DIST,'geospoof-worker-relay.js'));
+    // T11（GEO G3）：IANA 时区纯函数模块；同样内联进 geospoof-page.js（页面前缀顺序：precision → tz → page）。
+    copyIfExists('ui/geospoof-tz.js', 'geospoof-tz.js');
+    copyFile(path.join(ROOT,'ui/geospoof-worker-relay.js'), path.join(DIST,'geospoof-worker-relay.js'));
+    const inlinePart = (rel) => {
+      const p = path.join(ROOT, rel);
+      return fs.existsSync(p) ? fs.readFileSync(p,'utf8') + '\n' : '';
+    };
     fs.writeFileSync(path.join(DIST,'geospoof-page.js'),
-      fs.readFileSync(path.join(ROOT,'ui/geospoof-precision.js'),'utf8') + '\n' +
-      fs.readFileSync(path.join(ROOT,'ui/geospoof-page.js'),'utf8'));
+      inlinePart('ui/geospoof-precision.js') +
+      inlinePart('ui/geospoof-tz.js') +
+      inlinePart('ui/geospoof-page.js'));
 
     console.log('\nBUILD OK (' + TARGET + ') ->', DIST);
   } catch (e) {

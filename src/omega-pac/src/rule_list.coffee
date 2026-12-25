@@ -112,6 +112,50 @@ module.exports = exports =
         ruleList += eol + '* +' + defaultProfileName + eol
       return ruleList
 
+    # Export a rule list in the legacy Proxy Switchy! (.ssrl) format.
+    # Mirrors omega-web's exportLegacyRuleList output: HostWildcardCondition
+    # becomes '@*://pattern/*' in [wildcard], UrlWildcardCondition becomes
+    # '@pattern' in [wildcard], UrlRegexCondition goes to [regexp]; rules
+    # targeting defaultProfileName are prefixed with '!'. Legacy Switchy!
+    # has no cross-profile target syntax, so non-default targets cannot be
+    # represented; the caller/UI is expected to warn when exporting them.
+    # Returns {text, skipped}; conditions that cannot be represented in the
+    # legacy format (Ip/HostLevels/Weekday/Time/Bypass/Invalid) are skipped.
+    composeLegacy: ({rules, defaultProfileName}, opts = {}) ->
+      eol = '\r\n'
+      wildcardRules = ''
+      regexpRules = ''
+      skipped = 0
+      for rule in (rules ? [])
+        continue unless rule and rule.condition
+        prefix = if rule.profileName == defaultProfileName then '!' else ''
+        condition = rule.condition
+        switch condition.conditionType
+          when 'HostWildcardCondition'
+            wildcardRules += prefix + '@*://' + condition.pattern + '/*' + eol
+          when 'UrlWildcardCondition'
+            wildcardRules += prefix + '@' + condition.pattern + eol
+          when 'UrlRegexCondition', 'HostRegexCondition'
+            regexpRules += prefix + condition.pattern + eol
+          when 'KeywordCondition'
+            wildcardRules += prefix + '@*' + condition.pattern + '*' + eol
+          when 'TrueCondition'
+            wildcardRules += prefix + '@*://*/*' + eol
+          when 'FalseCondition'
+            # A false condition matches nothing; omitting it preserves behavior.
+          else
+            skipped++
+      date = if opts.date? then opts.date else new Date().toLocaleDateString()
+      website = opts.website ? 'https://github.com/FelisCatus/SwitchyOmega/wiki/RuleListUsage'
+      text = '; Summary: Proxy Switchy! Exported Rule List' + eol
+      text += '; Date: ' + date + eol
+      text += '; Website: ' + website + eol + eol
+      text += '#BEGIN' + eol + eol
+      text += '[wildcard]' + eol + wildcardRules + eol
+      text += '[regexp]' + eol + regexpRules + eol
+      text += '#END' + eol
+      {text: text, skipped: skipped}
+
     getParser: (text) ->
       switchy = exports['Switchy']
       parser = 'parseOmega'

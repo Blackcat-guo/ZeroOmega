@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>临时规则管理器</title>
+<title data-i18n="tempRules_title">临时规则管理器</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -95,6 +95,13 @@
   .rule-domain { display: block; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
   .rule-meta { display: block; margin-top: 2px; font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
   .rule-meta strong { color: var(--fg); font-weight: 600; }
+  .rule-pattern-row { margin-top: 3px; }
+  .rule-pattern {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; color: var(--fg); background: var(--fill-soft);
+    border: 1px solid var(--card-border); border-radius: 6px; padding: 1px 6px;
+    overflow-wrap: anywhere;
+  }
   .empty { margin: 4px 0 0; color: var(--fg-tertiary); font-size: 13px; }
   .status { margin: 0; font-size: 12.5px; min-height: 18px; color: var(--fg-secondary); }
   .status.ok { color: var(--green); }
@@ -110,14 +117,14 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>临时规则管理器</h1>
-    <p>临时规则仅在本次浏览器会话内生效，重启浏览器后自动清除。</p>
+    <h1 data-i18n="tempRules_title">临时规则管理器</h1>
+    <p data-i18n="tempRules_subtitle">临时规则仅在本次浏览器会话内生效，重启浏览器后自动清除。</p>
   </header>
   <main>
     <section class="card">
       <div class="card-head">
-        <span>当前临时规则</span>
-        <span><span id="count" class="muted"></span> <button id="refresh" class="link" type="button">刷新</button></span>
+        <span data-i18n="tempRules_heading">当前临时规则</span>
+        <span><span id="count" class="muted"></span> <button id="refresh" class="link" type="button" data-i18n="tempRules_refresh">刷新</button> <button id="clear-all-temp" class="danger small" type="button" title="清空全部临时规则" data-i18n="tempRules_clearAll" data-i18n-title="tempRules_clearAllTitle">清空全部</button></span>
       </div>
       <ul id="rules" class="rules"></ul>
       <p id="empty" class="empty" hidden>当前没有临时规则。可以在站点代理弹窗中为站点设置临时规则。</p>
@@ -125,6 +132,8 @@
     </section>
   </main>
 </div>
+<!-- i18n 由 build.js 复制到 dist/popup/js/i18n.js；本页在 dist/popup/temp_rules/index.html，故取 ../js/i18n.js。 -->
+<script src="../js/i18n.js"></script>
 <script src="js/temp_rules.js"></script>
 </body>
 </html>

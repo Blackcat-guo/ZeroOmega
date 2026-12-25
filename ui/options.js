@@ -15,6 +15,10 @@
     currentProfileCanAddRule: false,
     editingSwitchIndex: null,
     editingAuth: null,
+    authDraft: {},
+    authEditingProto: null,
+    replaceRefBusy: false,
+    restoreBusy: false,
     savingProfile: false,
     pacMeta: {},
     pacUpdating: false,
@@ -25,6 +29,11 @@
     syncBusy: false,
     switchBusy: false,
     switchProfiles: [],
+    // W1/B0：自动切换规则集导入 / 导出（#switch-ruleset-card）状态。
+    ruleImportBusy: false,
+    ruleExportBusy: false,
+    ruleImportProfile: null,
+    ruleExportFormat: '',
     generalSettings: {},
     favorites: [],
     favoritesBusy: false,
@@ -39,6 +48,7 @@
     siteLocSaving: false,
     geoSpoofLoaded: false,
     geoNeedsRefresh: false,
+    knownGeositeGroups: {},
     pane: 'general',
     // P3-X01：界面语言设置（'' = 跟随浏览器）与解析后的生效 locale。
     uiLanguage: '',
@@ -98,6 +108,12 @@
     if (payload && payload.code) error.code = payload.code;
     if (payload && payload.ownerId != null) error.ownerId = payload.ownerId;
     if (!error.code && payload && payload.name && /^[A-Z][A-Z0-9_]+$/.test(payload.name)) error.code = payload.name;
+    // W1/B0：规则集导入的逐行错误（background encodeError 透传 errors / args / line / reason），
+    // UI 才能按结构化 errors 渲染错误行号；旧通道缺字段时保持 undefined。
+    if (payload && Array.isArray(payload.errors)) error.errors = payload.errors;
+    if (payload && Array.isArray(payload.args)) error.args = payload.args;
+    if (payload && payload.line != null) error.line = payload.line;
+    if (payload && payload.reason != null) error.reason = payload.reason;
     return error;
   }
 
@@ -606,6 +622,16 @@
       name.textContent = profile.name;
       item.appendChild(name);
 
+      // B1：单下划线前缀是「隐藏」标记（仍在配置里可用，只是从常用列表弱化显示）；双下划线为系统保留名，不允许创建。
+      if (/^_/.test(profile.name) && !/^__/.test(profile.name)) {
+        var hiddenTag = doc.createElement('span');
+        hiddenTag.className = 'phidden';
+        hiddenTag.setAttribute('data-tag', 'hidden');
+        hiddenTag.title = '以单下划线开头：隐藏情景模式（不会出现在弹窗的常用切换列表）';
+        hiddenTag.textContent = '隐藏';
+        item.appendChild(hiddenTag);
+      }
+
       if (profile.name === state.currentProfile) {
         var active = doc.createElement('span');
         active.className = 'pactive';
@@ -981,6 +1007,7 @@
       $('switch-empty').textContent = '没有 SwitchProfile。在「代理服务器」里新建一个 SwitchProfile 后才能用自动切换。';
       $('switch-default').disabled = true;
       if (state.editingSwitchIndex != null) resetSwitchForm();
+      syncRuleSetPanel();
       return;
     }
     (sp.rules || []).forEach(function (rule) {
@@ -1027,6 +1054,7 @@
     fillProfileOptions($('switch-target'), $('switch-target').value);
     fillProfileOptions($('switch-default'), sp.defaultProfileName);
     $('switch-default').disabled = false;
+    syncRuleSetPanel();
   }
 
   async function loadSwitchProfiles() {
@@ -1188,6 +1216,333 @@
     }
   }
 
+  // ---- W1/B0：自动切换规则集导入 / 导出（#switch-ruleset-card） ----
+  // 后台接口：send('importSwitchRules', profileName, {text, format, mode, strict, defaultTarget})
+  //           send('exportSwitchRules', profileName, {format, defaultTarget})
+  // 结构：{added, duplicates, skipped, errors:[{line, reason, code, message}]}。
+  var RULESET_FORMAT_FALLBACK = {
+    auto: '自动识别',
+    switchy: 'Switchy 行格式',
+    autoproxy: 'AutoProxy',
+    omega: 'Omega JSON'
+  };
+  var RULESET_FORMAT_KEY = {
+    auto: 'switch.ruleset.formatAuto',
+    switchy: 'switch.ruleset.formatSwitchy',
+    autoproxy: 'switch.ruleset.formatAutoProxy',
+    omega: 'switch.ruleset.formatOmega'
+  };
+  var RULESET_REASON_FALLBACK = {
+    unknown_condition_type: '不支持的条件类型',
+    missing_pattern: '缺少匹配模式',
+    invalid_pattern: '匹配模式无效',
+    missing_target: '缺少目标代理',
+    invalid_target: '目标代理名称无效',
+    invalid_condition: '条件无效',
+    unknown_target: '目标代理不存在',
+    line_too_long: '行长度超过上限',
+    invalid_entry: '规则条目无效',
+    invalid_rule: '规则无效',
+    unsupported_pattern: '该格式不支持此匹配模式',
+    non_default_target: 'AutoProxy 只能导出目标为兜底代理的规则',
+    unsupported_condition: '该格式不支持此条件类型'
+  };
+
+  function ruleSetFormatLabel(format) {
+    var name = String(format || '');
+    var key = RULESET_FORMAT_KEY[name];
+    return (key && tr(key)) || RULESET_FORMAT_FALLBACK[name] || name;
+  }
+
+  function ruleSetReasonLabel(reason) {
+    if (!reason) return '';
+    return tr('switch.ruleset.reason.' + reason) || RULESET_REASON_FALLBACK[reason] || '';
+  }
+
+  // 结构化 errors → <li data-line data-reason data-code>。严格模式拒绝时 background
+  // 的 encodeError 已透传 errors；这里只负责按行号/原因渲染，不解析 message 文本。
+  function renderRuleSetErrorList(list, errors) {
+    if (!list) return;
+    list.textContent = '';
+    var items = Array.isArray(errors) ? errors : [];
+    items.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      var line = (item.line != null && Number(item.line) > 0) ? Number(item.line) : null;
+      var reason = item.reason != null ? String(item.reason) : '';
+      var code = item.code != null ? String(item.code) : '';
+      var message = item.message != null ? String(item.message) : '';
+      var li = doc.createElement('li');
+      li.setAttribute('data-line', line != null ? String(line) : '');
+      li.setAttribute('data-reason', reason);
+      if (code) li.setAttribute('data-code', code);
+      var text = '';
+      if (line != null) text += (tr('switch.ruleset.errorLine', { line: line }) || ('第 ' + line + ' 行')) + '：';
+      var label = ruleSetReasonLabel(reason);
+      text += label || reason || code || 'error';
+      if (message && message !== label && message !== reason) text += '（' + message + '）';
+      li.textContent = text;
+      list.appendChild(li);
+    });
+  }
+
+  function renderRuleSetSummary(report) {
+    var summary = $('switch-ruleset-summary');
+    if (!summary) return;
+    report = report || {};
+    summary.hidden = false;
+    if ($('switch-ruleset-count-added')) $('switch-ruleset-count-added').textContent = String(report.added || 0);
+    if ($('switch-ruleset-count-duplicates')) $('switch-ruleset-count-duplicates').textContent = String(report.duplicates || 0);
+    if ($('switch-ruleset-count-skipped')) $('switch-ruleset-count-skipped').textContent = String(report.skipped || 0);
+    renderRuleSetErrorList($('switch-ruleset-errors'), report.errors || []);
+  }
+
+  function renderRuleSetExportErrors(errors) {
+    var list = $('switch-ruleset-export-errors');
+    if (!list) return;
+    var items = Array.isArray(errors) ? errors : [];
+    list.hidden = items.length === 0;
+    renderRuleSetErrorList(list, items);
+  }
+
+  function resetRuleSetOutput() {
+    state.ruleImportProfile = null;
+    state.ruleExportFormat = '';
+    var summary = $('switch-ruleset-summary');
+    if (summary) summary.hidden = true;
+    ['switch-ruleset-count-added', 'switch-ruleset-count-duplicates', 'switch-ruleset-count-skipped'].forEach(function (id) {
+      var el = $(id);
+      if (el) el.textContent = '0';
+    });
+    var errors = $('switch-ruleset-errors');
+    if (errors) errors.textContent = '';
+    var exportErrors = $('switch-ruleset-export-errors');
+    if (exportErrors) { exportErrors.textContent = ''; exportErrors.hidden = true; }
+    var exportText = $('switch-ruleset-export-text');
+    if (exportText) exportText.value = '';
+    setStatus('switch-ruleset-msg', '', '');
+    setStatus('switch-ruleset-export-msg', '', '');
+  }
+
+  // 当前选中 SwitchProfile 变化时：目标代理下拉回到该 profile 的兜底代理；
+  // 其余情况保留用户选择（fillProfileOptions 在首选不存在时回退第一项）。
+  function syncRuleSetPanel() {
+    var sp = currentSwitchProfile();
+    var hasProfile = !!sp;
+    var target = $('switch-ruleset-default-target');
+    if (target) {
+      if (hasProfile) {
+        var preferred = state.ruleImportProfile === sp.name
+          ? target.value
+          : (sp.defaultProfileName || 'direct');
+        fillProfileOptions(target, preferred);
+      } else {
+        target.textContent = '';
+        target.disabled = true;
+      }
+    }
+    if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = !hasProfile || state.ruleImportBusy;
+    if ($('switch-ruleset-export')) $('switch-ruleset-export').disabled = !hasProfile || state.ruleExportBusy;
+    if ($('switch-ruleset-copy')) $('switch-ruleset-copy').disabled = !hasProfile;
+    if ($('switch-ruleset-download')) $('switch-ruleset-download').disabled = !hasProfile;
+    if ($('switch-ruleset-format')) $('switch-ruleset-format').disabled = !hasProfile;
+    if ($('switch-ruleset-mode')) $('switch-ruleset-mode').disabled = !hasProfile;
+    if ($('switch-ruleset-invalid')) $('switch-ruleset-invalid').disabled = !hasProfile;
+    if ($('switch-ruleset-export-format')) $('switch-ruleset-export-format').disabled = !hasProfile;
+    if (hasProfile) state.ruleImportProfile = sp.name;
+    else state.ruleImportProfile = null;
+  }
+
+  async function importRuleSetFromUi() {
+    if (state.ruleImportBusy) return;
+    var sp = currentSwitchProfile();
+    if (!sp) {
+      setStatus('switch-ruleset-msg', tr('switch.ruleset.noProfile') || '请先选择一个自动切换情景模式。', 'err');
+      return;
+    }
+    var textEl = $('switch-ruleset-text');
+    var text = textEl ? String(textEl.value || '') : '';
+    if (!text.trim()) {
+      setStatus('switch-ruleset-msg', tr('switch.ruleset.emptyText') || '请先粘贴要导入的规则文本。', 'err');
+      if (textEl && textEl.focus) textEl.focus();
+      return;
+    }
+    var format = $('switch-ruleset-format') ? ($('switch-ruleset-format').value || 'auto') : 'auto';
+    var mode = $('switch-ruleset-mode') ? ($('switch-ruleset-mode').value || 'merge') : 'merge';
+    var invalidMode = $('switch-ruleset-invalid') ? ($('switch-ruleset-invalid').value || 'strict') : 'strict';
+    var targetEl = $('switch-ruleset-default-target');
+    var defaultTarget = targetEl ? String(targetEl.value || '') : '';
+    // 替换模式会清空旧规则：先确认，取消时不发送任何消息、不改任何状态。
+    if (mode === 'replace') {
+      var count = (sp.rules || []).length;
+      var confirmText = tr('switch.ruleset.confirmReplace', { name: sp.name, count: count })
+        || ('替换模式会清空「' + sp.name + '」当前的 ' + count + ' 条规则，并替换为导入文本中的规则。确定继续吗？');
+      if (!askConfirm(confirmText)) {
+        setStatus('switch-ruleset-msg', tr('switch.ruleset.replaceCancelled') || '已取消导入：替换模式需要确认。', '');
+        return;
+      }
+    }
+    var payload = { text: text, format: format, mode: mode, strict: invalidMode !== 'skip' };
+    if (defaultTarget) payload.defaultTarget = defaultTarget;
+    state.ruleImportBusy = true;
+    if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = true;
+    setStatus('switch-ruleset-msg', tr('switch.ruleset.importing') || '正在导入规则集…', '');
+    try {
+      var result = (await send('importSwitchRules', sp.name, payload)) || {};
+      var added = Number(result.added) || 0;
+      var duplicates = Number(result.duplicates) || 0;
+      var skipped = Number(result.skipped) || 0;
+      var errors = Array.isArray(result.errors) ? result.errors : [];
+      renderRuleSetSummary({ added: added, duplicates: duplicates, skipped: skipped, errors: errors });
+      var formatLabel = ruleSetFormatLabel(result.format || format);
+      var message;
+      if (added > 0) {
+        message = tr('switch.ruleset.imported', { added: added, duplicates: duplicates, skipped: skipped, format: formatLabel })
+          || ('已导入 ' + added + ' 条规则（' + formatLabel + '），重复 ' + duplicates + ' 条，跳过 ' + skipped + ' 条。');
+      } else {
+        message = tr('switch.ruleset.importNoChange', { duplicates: duplicates, skipped: skipped })
+          || ('没有新增规则（重复 ' + duplicates + ' 条，跳过 ' + skipped + ' 条）。');
+      }
+      // 导入成功后重渲染规则表与计数（loadSwitchProfiles → renderSwitchProfiles → renderSwitchRules）。
+      await loadSwitchProfiles();
+      setStatus('switch-ruleset-msg', message, errors.length ? '' : (added > 0 ? 'ok' : ''));
+    } catch (error) {
+      var failedErrors = (error && Array.isArray(error.errors)) ? error.errors.slice() : [];
+      if (!failedErrors.length && error && error.line != null) {
+        failedErrors.push({ line: error.line, reason: error.reason, code: error.code || error.name, message: error.message });
+      }
+      renderRuleSetSummary({ added: 0, duplicates: 0, skipped: failedErrors.length, errors: failedErrors });
+      setStatus('switch-ruleset-msg', (error && error.message) || tr('switch.ruleset.importFailed') || '导入失败', 'err');
+    } finally {
+      state.ruleImportBusy = false;
+      if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = !currentSwitchProfile();
+    }
+  }
+
+  function ruleSetExportFilename(name, format) {
+    var safe = String(name || 'switch').replace(/[^\w\u4e00-\u9fff.-]/g, '_') || 'switch';
+    if (format === 'omega') return 'SwitchRules_' + safe + '.json';
+    return 'SwitchRules_' + safe + '.txt';
+  }
+
+  async function exportRuleSetFromUi() {
+    if (state.ruleExportBusy) return;
+    var sp = currentSwitchProfile();
+    if (!sp) {
+      setStatus('switch-ruleset-export-msg', tr('switch.ruleset.noProfile') || '请先选择一个自动切换情景模式。', 'err');
+      return;
+    }
+    var format = $('switch-ruleset-export-format') ? ($('switch-ruleset-export-format').value || 'switchy') : 'switchy';
+    var targetEl = $('switch-ruleset-default-target');
+    var opts = { format: format };
+    if (targetEl && targetEl.value) opts.defaultTarget = targetEl.value;
+    state.ruleExportBusy = true;
+    if ($('switch-ruleset-export')) $('switch-ruleset-export').disabled = true;
+    setStatus('switch-ruleset-export-msg', tr('switch.ruleset.exporting') || '正在导出规则集…', '');
+    try {
+      var result = (await send('exportSwitchRules', sp.name, opts)) || {};
+      var text = String(result.text || '');
+      var actualFormat = String(result.format || format);
+      state.ruleExportFormat = actualFormat;
+      if ($('switch-ruleset-export-text')) $('switch-ruleset-export-text').value = text;
+      var errors = Array.isArray(result.errors) ? result.errors : [];
+      renderRuleSetExportErrors(errors);
+      var count = Number(result.count) || 0;
+      var label = ruleSetFormatLabel(actualFormat);
+      var message = tr('switch.ruleset.exported', { count: count, format: label })
+        || ('已导出 ' + count + ' 条规则（' + label + '）。');
+      var skipped = Number(result.skipped) || 0;
+      if (skipped > 0) {
+        message += ' ' + (tr('switch.ruleset.exportSkipped', { skipped: skipped })
+          || ('有 ' + skipped + ' 条规则无法用该格式表达，已跳过。'));
+      }
+      setStatus('switch-ruleset-export-msg', message, skipped > 0 ? '' : 'ok');
+    } catch (error) {
+      state.ruleExportFormat = '';
+      if ($('switch-ruleset-export-text')) $('switch-ruleset-export-text').value = '';
+      var exportErrors = (error && Array.isArray(error.errors)) ? error.errors : [];
+      renderRuleSetExportErrors(exportErrors);
+      setStatus('switch-ruleset-export-msg', (error && error.message) || tr('switch.ruleset.exportFailed') || '导出失败', 'err');
+    } finally {
+      state.ruleExportBusy = false;
+      if ($('switch-ruleset-export')) $('switch-ruleset-export').disabled = !currentSwitchProfile();
+    }
+  }
+
+  function copyRuleSetExport() {
+    var textEl = $('switch-ruleset-export-text');
+    var text = textEl ? String(textEl.value || '') : '';
+    if (!text) {
+      setStatus('switch-ruleset-export-msg', tr('switch.ruleset.nothingToExport') || '请先点击「导出当前规则集」。', 'err');
+      return;
+    }
+    var done = function () {
+      setStatus('switch-ruleset-export-msg', tr('switch.ruleset.copied') || '已复制到剪贴板。', 'ok');
+    };
+    var fallback = function () {
+      if (textEl && textEl.focus) textEl.focus();
+      if (textEl && textEl.select) textEl.select();
+      try {
+        if (doc.execCommand('copy')) return done();
+      } catch (error) { /* ignore */ }
+      setStatus('switch-ruleset-export-msg', tr('switch.ruleset.copyFailed') || '复制失败，请手动全选复制。', 'err');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function downloadRuleSetExport() {
+    try {
+      var textEl = $('switch-ruleset-export-text');
+      var text = textEl ? String(textEl.value || '') : '';
+      if (!text) {
+        setStatus('switch-ruleset-export-msg', tr('switch.ruleset.nothingToExport') || '请先点击「导出当前规则集」。', 'err');
+        return;
+      }
+      var sp = currentSwitchProfile();
+      var format = state.ruleExportFormat
+        || ($('switch-ruleset-export-format') ? $('switch-ruleset-export-format').value : 'switchy')
+        || 'switchy';
+      var filename = ruleSetExportFilename(sp ? sp.name : 'switch', format);
+      var mime = format === 'omega' ? 'application/json' : 'text/plain';
+      var blob = new Blob([text], { type: mime + ';charset=utf-8' });
+      var url = '';
+      try {
+        if (window.URL && typeof window.URL.createObjectURL === 'function') {
+          url = window.URL.createObjectURL(blob);
+        }
+      } catch (error) { url = ''; }
+      var isBlobUrl = !!url;
+      if (!url) url = 'data:' + mime + ';charset=utf-8,' + encodeURIComponent(text);
+      var anchor = doc.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = 'none';
+      doc.body.appendChild(anchor);
+      anchor.click();
+      doc.body.removeChild(anchor);
+      if (isBlobUrl) {
+        setTimeout(function () {
+          try { window.URL.revokeObjectURL(url); } catch (error) { /* ignore */ }
+        }, 0);
+      }
+      setStatus('switch-ruleset-export-msg', tr('switch.ruleset.downloaded', { filename: filename })
+        || ('已生成规则文件：' + filename), 'ok');
+    } catch (error) {
+      setStatus('switch-ruleset-export-msg', (tr('switch.ruleset.downloadFailed', { message: (error && error.message) || '' })
+        || ('文件下载失败：' + ((error && error.message) || ''))), 'err');
+    }
+  }
+
+  function bindRuleSetUi() {
+    if ($('switch-ruleset-import')) $('switch-ruleset-import').addEventListener('click', importRuleSetFromUi);
+    if ($('switch-ruleset-export')) $('switch-ruleset-export').addEventListener('click', exportRuleSetFromUi);
+    if ($('switch-ruleset-copy')) $('switch-ruleset-copy').addEventListener('click', copyRuleSetExport);
+    if ($('switch-ruleset-download')) $('switch-ruleset-download').addEventListener('click', downloadRuleSetExport);
+  }
+
   // ---- 表单：代理服务器 ----
   function normalizePort(raw) {
     var port = Number(String(raw || '').trim());
@@ -1211,6 +1566,9 @@
   }
 
   function selectedColor() {
+    var custom = $('profile-color-custom');
+    var customValue = custom ? String(custom.value || '').trim() : '';
+    if (customValue) return /^#[0-9a-fA-F]{6}$/.test(customValue) ? customValue.toLowerCase() : '';
     var checked = doc.querySelector('#profile-color-swatches input[name="profile-color"]:checked');
     return checked ? checked.value : '';
   }
@@ -1223,6 +1581,117 @@
     Array.prototype.forEach.call(inputs, function (input) {
       input.checked = matched ? input.value === value : input.value === '';
     });
+    if ($('profile-color-custom')) $('profile-color-custom').value = value && !matched ? value : '';
+  }
+
+  // ---- B1：按协议分支的凭据草稿与 Virtual 继承色 ----
+  function propForProto(proto) {
+    return proto === 'http' ? 'proxyForHttp' : proto === 'https' ? 'proxyForHttps' : 'proxyForFtp';
+  }
+
+  function resetAuthDraft(profile) {
+    state.authDraft = {};
+    state.authEditingProto = null;
+    if (profile && profile.auth) {
+      PROTOCOLS.forEach(function (proto) {
+        var item = profile.auth[propForProto(proto)];
+        if (item) state.authDraft[proto] = { username: item.username || '', password: item.password || '' };
+      });
+    }
+    if ($('auth-dialog')) $('auth-dialog').hidden = true;
+    if ($('auth-dialog-msg')) setStatus('auth-dialog-msg', '', '');
+    updateAuthButtons();
+  }
+
+  function updateAuthButtons() {
+    PROTOCOLS.forEach(function (proto) {
+      var btn = $('profile-' + proto + '-auth-btn');
+      if (!btn) return;
+      var has = !!(state.authDraft && state.authDraft[proto]);
+      btn.textContent = has ? '已设凭据' : '凭据';
+      btn.classList.toggle('has-auth', has);
+      btn.setAttribute('aria-label', PROTOCOL_LABELS[proto] + ' 分支凭据' + (has ? '（已设置）' : '（未设置）'));
+      btn.title = PROTOCOL_LABELS[proto] + ' 分支' + (has ? '已设置凭据，点击修改或清除' : '未设置凭据，点击添加');
+    });
+  }
+
+  function openAuthDialog(proto) {
+    if (PROTOCOLS.indexOf(proto) < 0 || !$('auth-dialog')) return;
+    state.authEditingProto = proto;
+    var draft = state.authDraft && state.authDraft[proto];
+    $('auth-dialog-user').value = draft ? draft.username : '';
+    $('auth-dialog-pass').value = draft ? draft.password : '';
+    $('auth-dialog-proto-note').textContent = '为 ' + PROTOCOL_LABELS[proto] + ' 分支（' + propForProto(proto) + '）单独设置代理认证；留空用户名与密码后保存或点「清除该分支凭据」会移除该分支凭据，不影响其他分支。';
+    setStatus('auth-dialog-msg', '', '');
+    $('auth-dialog').hidden = false;
+    $('auth-dialog-user').focus();
+  }
+
+  function closeAuthDialog() {
+    state.authEditingProto = null;
+    if ($('auth-dialog')) $('auth-dialog').hidden = true;
+    if ($('auth-dialog-msg')) setStatus('auth-dialog-msg', '', '');
+  }
+
+  function saveAuthDialog() {
+    var proto = state.authEditingProto;
+    if (!proto) return;
+    var user = String($('auth-dialog-user').value || '');
+    var pass = String($('auth-dialog-pass').value || '');
+    state.authDraft = state.authDraft || {};
+    if (!user && pass) {
+      setStatus('auth-dialog-msg', '填写密码前请先填写认证用户名', 'err');
+      $('auth-dialog-user').focus();
+      return;
+    }
+    if (!user) delete state.authDraft[proto];
+    else state.authDraft[proto] = { username: user, password: pass };
+    closeAuthDialog();
+    updateAuthButtons();
+    setStatus('profile-msg', user ? '已记录 ' + PROTOCOL_LABELS[proto] + ' 分支凭据，保存代理后生效' : '已清除 ' + PROTOCOL_LABELS[proto] + ' 分支凭据，保存代理后生效', '');
+  }
+
+  function clearAuthDialog() {
+    var proto = state.authEditingProto;
+    if (!proto) return;
+    if (state.authDraft) delete state.authDraft[proto];
+    closeAuthDialog();
+    updateAuthButtons();
+    setStatus('profile-msg', '已清除 ' + PROTOCOL_LABELS[proto] + ' 分支凭据，保存代理后生效', '');
+  }
+
+  // VirtualProfile 没有自身颜色时显示目标代理的颜色（只读继承，不写回自身）。
+  function inheritedVirtualColor(profile) {
+    if (!profile || profile.color) return null;
+    var targetName = profile.defaultProfileName || ($('profile-target') ? $('profile-target').value : '');
+    var target = targetName ? findProfile(targetName) : null;
+    if (!target) return null;
+    if (target.profileType === 'VirtualProfile' && !target.color) {
+      // 跟随一层虚拟目标，防止循环引用。
+      var nextName = target.defaultProfileName;
+      var next = nextName && nextName !== target.name ? findProfile(nextName) : null;
+      target = next || null;
+    }
+    if (!target || !target.color || !/^#[0-9a-fA-F]{6}$/.test(target.color)) return null;
+    return { name: target.name, color: target.color };
+  }
+
+  function updateInheritedColorNote() {
+    var note = $('profile-color-inherited');
+    if (!note) return;
+    var profile = state.editingProfile ? findProfile(state.editingProfile) : null;
+    var inherited = profile && profile.profileType === 'VirtualProfile' ? inheritedVirtualColor(profile) : null;
+    if (!inherited) {
+      note.hidden = true;
+      note.textContent = '';
+      note.removeAttribute('data-color');
+      note.removeAttribute('data-from');
+      return;
+    }
+    note.hidden = false;
+    note.setAttribute('data-color', inherited.color);
+    note.setAttribute('data-from', inherited.name);
+    note.textContent = '继承目标色：当前未设置自定义颜色，将继承「' + inherited.name + '」的颜色 ' + inherited.color + '；选择上方色块或填写自定义颜色可覆盖。';
   }
 
   function setProtocolRow(proto, endpoint) {
@@ -1286,6 +1755,12 @@
         ? '自动切换时所有规则都不命中便使用这个代理；规则可在「自动切换」页维护。'
         : '虚拟代理把请求转发到另一个代理；可选 direct 或任意已存在的代理。';
     }
+    if ($('profile-replace-btn')) {
+      var canReplace = !!(isVirtual && state.editingProfile && PROFILE_TYPES.indexOf((findProfile(state.editingProfile) || {}).profileType) >= 0);
+      $('profile-replace-btn').hidden = !canReplace;
+    }
+    if (!isVirtual && $('replace-ref-panel')) $('replace-ref-panel').hidden = true;
+    if (!isFixed && $('auth-dialog')) $('auth-dialog').hidden = true;
     var typeSelect = $('profile-type');
     if (typeSelect) {
       // 后台没有「转换已有情景模式类型」的接口：编辑态锁定类型，避免选了别的类型却被静默忽略。
@@ -1346,9 +1821,22 @@
     if ($('profile-default-profile')) $('profile-default-profile').value = 'direct';
     setStatus('profile-rulelist-msg', '', '');
     setProtocolRows(null);
+    if ($('proxy-dns')) $('proxy-dns').checked = true;
     $('profile-auth-user').value = '';
     $('profile-auth-pass').value = '';
+    if ($('profile-auth-toggle')) {
+      $('profile-auth-toggle').textContent = '显示密码';
+      $('profile-auth-toggle').setAttribute('aria-pressed', 'false');
+    }
+    $('profile-auth-pass').type = 'password';
+    resetAuthDraft(null);
     setSelectedColor('');
+    if ($('profile-color-inherited')) {
+      $('profile-color-inherited').hidden = true;
+      $('profile-color-inherited').textContent = '';
+    }
+    if ($('replace-ref-panel')) $('replace-ref-panel').hidden = true;
+    if ($('replace-ref-msg')) setStatus('replace-ref-msg', '', '');
     if ($('profile-target')) fillTargetOptions('direct', null);
     $('profile-form-title').textContent = '添加代理';
     $('profile-save').textContent = '保存代理';
@@ -1363,6 +1851,7 @@
     state.editingAuth = profile.auth || null;
     state.pendingTarget = profile.defaultProfileName || 'direct';
     var type = PROFILE_TYPES.indexOf(profile.profileType) >= 0 ? profile.profileType : 'FixedProfile';
+    resetAuthDraft(type === 'FixedProfile' ? profile : null);
     $('profile-name').value = profile.name;
     // 编辑态放开名称：保存时若改名会调用 renameProfile 并同步引用。
     $('profile-name').disabled = false;
@@ -1377,6 +1866,13 @@
       var fallbackAuth = profile.auth && profile.auth.fallbackProxy;
       $('profile-auth-user').value = fallbackAuth ? (fallbackAuth.username || '') : '';
       $('profile-auth-pass').value = fallbackAuth ? (fallbackAuth.password || '') : '';
+      $('profile-auth-pass').type = 'password';
+      if ($('profile-auth-toggle')) {
+        $('profile-auth-toggle').textContent = '显示密码';
+        $('profile-auth-toggle').setAttribute('aria-pressed', 'false');
+      }
+      if ($('proxy-dns')) $('proxy-dns').checked = profile.proxyDNS !== false;
+      updateAuthButtons();
     } else if (type === 'PacProfile') {
       $('profile-pac-url').value = '';
       if ($('profile-pac-script')) $('profile-pac-script').value = '';
@@ -1423,6 +1919,7 @@
     $('profile-save').textContent = '保存修改';
     $('profile-cancel').hidden = false;
     syncProfileTypeFields();
+    updateInheritedColorNote();
     state.pendingTarget = null;
     setStatus('profile-msg', '正在编辑：' + profile.name, '');
     if (type === 'FixedProfile') {
@@ -1711,6 +2208,17 @@
     var target = '';
 
     if (!name) { setStatus('profile-msg', '请填写代理名称', 'err'); $('profile-name').focus(); return; }
+    if (/^__/.test(name)) {
+      setStatus('profile-msg', '名称不能以两个下划线（__）开头：该前缀保留给系统使用，请换一个名称。', 'err');
+      $('profile-name').focus();
+      return;
+    }
+    var customColorRaw = $('profile-color-custom') ? String($('profile-color-custom').value || '').trim() : '';
+    if (customColorRaw && !/^#[0-9a-fA-F]{6}$/.test(customColorRaw)) {
+      setStatus('profile-msg', '自定义颜色格式应为 #rrggbb（例如 #0a84ff）', 'err');
+      $('profile-color-custom').focus();
+      return;
+    }
     if (!editing && findProfile(name)) {
       setStatus('profile-msg', '名称已存在：' + name, 'err');
       return;
@@ -1734,14 +2242,17 @@
         $('profile-auth-user').focus();
         return;
       }
-      if (authUser) {
-        extra.auth = { fallbackProxy: { username: authUser, password: authPass } };
-      } else if (editing && existing && existing.auth && existing.auth.fallbackProxy) {
-        // 只清除主端点凭据；按协议分设分支的凭据保持原样。
-        extra.auth = { fallbackProxy: null };
-      } else {
-        extra.auth = {};
-      }
+      // B1：主端点凭据与按协议分支凭据合并写入同一 extra.auth；各分支缺省写 null 表示清除该分支，互不覆盖。
+      var mergedAuth = {};
+      if (authUser) mergedAuth.fallbackProxy = { username: authUser, password: authPass };
+      else if (editing && existing && existing.auth && existing.auth.fallbackProxy) mergedAuth.fallbackProxy = null;
+      PROTOCOLS.forEach(function (proto) {
+        var draft = state.authDraft && state.authDraft[proto];
+        mergedAuth[propForProto(proto)] = draft ? { username: draft.username, password: draft.password } : null;
+      });
+      extra.auth = mergedAuth;
+      // B2：proxyDNS 显式写入布尔值（默认开启）；由监听模式 / Firefox 消费者读取。
+      extra.proxyDNS = $('proxy-dns') ? $('proxy-dns').checked !== false : true;
       if (color) extra.color = color;
     } else if (type === 'PacProfile') {
       pacUrl = String($('profile-pac-url').value || '').trim();
@@ -1828,9 +2339,11 @@
           if (extra.perProtocol.https) payload.proxyForHttps = extra.perProtocol.https;
           if (extra.perProtocol.ftp) payload.proxyForFtp = extra.perProtocol.ftp;
         }
-        if (extra.auth && extra.auth.fallbackProxy) {
-          payload.auth = { fallbackProxy: extra.auth.fallbackProxy };
-        }
+        payload.auth = {};
+        Object.keys(extra.auth || {}).forEach(function (key) {
+          if (extra.auth[key]) payload.auth[key] = extra.auth[key];
+        });
+        payload.proxyDNS = extra.proxyDNS !== false;
         if (color) payload.color = color;
         await send('addProfile', payload);
       } else if (type === 'PacProfile') {
@@ -1886,7 +2399,67 @@
       setStatus('profile-msg', '已删除 ' + name + (dropped ? '，同时移除了 ' + dropped + ' 条规则' : ''), 'ok');
       if (state.editingProfile === name) resetProfileForm();
     } catch (error) {
+      if (error && error.code === 'PROFILE_REFERENCED') {
+        var refs = error.args && error.args[1];
+        if (typeof refs === 'string') refs = refs.split(/\s*,\s*/);
+        if (!Array.isArray(refs) || !refs.length) refs = String(error.message || '').split(/\s*,\s*/).filter(Boolean);
+        setStatus('profile-msg', '无法删除「' + name + '」：它仍被以下情景模式引用：' + refs.join('、') + '。请先在这些情景模式中改掉引用（或编辑一个虚拟代理并用「以本代理取代…」），再删除。', 'err');
+        return;
+      }
+      if (error && error.code === 'PROFILE_NAME_RESERVED') {
+        setStatus('profile-msg', '名称不符合要求：' + (error.message || '不能以两个下划线开头'), 'err');
+        return;
+      }
       setStatus('profile-msg', error.message || '删除失败', 'err');
+    }
+  }
+
+  // ---- B1：「以本代理取代…」引用重定向 ----
+  function openReplaceRefPanel() {
+    var current = state.editingProfile;
+    var panel = $('replace-ref-panel');
+    if (!current || !panel) return;
+    var select = $('replace-ref-from');
+    select.textContent = '';
+    state.profiles.forEach(function (profile) {
+      if (profile.name === current) return;
+      if (/^__/.test(profile.name)) return;
+      var option = doc.createElement('option');
+      option.value = profile.name;
+      option.textContent = profile.name + (profile.builtin ? '（内置）' : '');
+      select.appendChild(option);
+    });
+    if ($('replace-ref-target-name')) $('replace-ref-target-name').textContent = current;
+    setStatus('replace-ref-msg', '', '');
+    panel.hidden = false;
+  }
+
+  async function confirmReplaceRef() {
+    if (state.replaceRefBusy) return;
+    var from = $('replace-ref-from') ? $('replace-ref-from').value : '';
+    var to = state.editingProfile;
+    if (!from || !to) {
+      setStatus('replace-ref-msg', '请选择要被取代的源代理', 'err');
+      return;
+    }
+    state.replaceRefBusy = true;
+    var confirmBtn = $('replace-ref-confirm');
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      var result = await send('replaceRef', from, to);
+      var replaced = result && typeof result.replaced === 'number' ? result.replaced : (result && result.count != null ? result.count : null);
+      setStatus('replace-ref-msg', '已将指向「' + from + '」的引用改为指向「' + to + '」' + (replaced != null ? '（' + replaced + ' 处）' : '') + '。', 'ok');
+      setStatus('profile-msg', '已用「' + to + '」取代「' + from + '」的引用。', 'ok');
+      await reloadProfiles();
+      await reloadRules();
+      await loadSwitchProfiles();
+      await loadGlobalProfile();
+      if ($('replace-ref-panel')) $('replace-ref-panel').hidden = true;
+    } catch (error) {
+      setStatus('replace-ref-msg', error.message || '取代引用失败', 'err');
+    } finally {
+      state.replaceRefBusy = false;
+      if (confirmBtn) confirmBtn.disabled = false;
     }
   }
 
@@ -2087,6 +2660,9 @@
       select.value = gs.startupProfileName || '';
       $('refresh-on-change').checked = gs.refreshOnProfileChange !== false;
       $('badge-text').checked = gs.showResultProfileOnActionBadgeText === true;
+      if ($('enable-quick-switch')) $('enable-quick-switch').checked = gs.enableQuickSwitch === true;
+      if ($('show-inspect-menu')) $('show-inspect-menu').checked = gs.showInspectMenu !== false;
+      if ($('add-conditions-bottom')) $('add-conditions-bottom').checked = gs.addConditionsToBottom === true;
       if ($('revert-proxy-changes')) $('revert-proxy-changes').checked = gs.revertProxyChanges !== false;
       if ($('confirm-deletion')) $('confirm-deletion').checked = gs.confirmDeletion !== false;
       if ($('show-external-profile')) $('show-external-profile').checked = gs.showExternalProfile !== false;
@@ -2197,6 +2773,165 @@
     return { lat: lat, lng: lng };
   }
 
+  // ---- B3（GEO 11.1 / 11.3 / 14.1 / 9.5）：精度卡片、accuracy 三态、令牌校验 ----
+  var GEO_DEFAULT_ACCURACY_M = 45;
+  var PRECISION_CHOICES = [
+    { value: 'off', meters: 0 }, { value: '100m', meters: 100 }, { value: '200m', meters: 200 },
+    { value: '500m', meters: 500 }, { value: '1km', meters: 1000 }, { value: '2km', meters: 2000 },
+    { value: '5km', meters: 5000 }, { value: '10km', meters: 10000 }
+  ];
+  var PRECISION_CADENCES = ['never', 'session', 'hour', 'day'];
+  // 与 src/omega-target-chromium-extension/src/module/site_groups.js FEATURED_SITE_GROUPS 保持一致（目录未下载时的已知组）。
+  var FEATURED_GEOSITE_GROUPS = ['google', 'youtube', 'netflix', 'openai', 'anthropic', 'category-ai-!cn',
+    'github', 'microsoft', 'apple', 'amazon', 'primevideo', 'disney', 'hbo', 'bbc', 'spotify', 'tiktok',
+    'x', 'meta', 'twitch', 'telegram', 'cn', 'geolocation-!cn'];
+
+  function geoTokensApi() {
+    return window.GeoSpoofTokens || (typeof GeoSpoofTokens !== 'undefined' ? GeoSpoofTokens : null);
+  }
+
+  function mergeKnownGeositeGroups(names) {
+    state.knownGeositeGroups = state.knownGeositeGroups || {};
+    FEATURED_GEOSITE_GROUPS.forEach(function (name) { state.knownGeositeGroups[name] = true; });
+    (names || []).forEach(function (name) {
+      var key = String(name || '').trim().toLowerCase();
+      if (key) state.knownGeositeGroups[key] = true;
+    });
+  }
+
+  // 读取后台缓存的站点组目录（chrome.storage.local.siteGroupCatalog），仅用于「未知 geosite 组」提示，不发起任何网络请求。
+  function refreshKnownGeositeCatalog() {
+    mergeKnownGeositeGroups([]);
+    try {
+      var area = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
+      if (!area || typeof area.get !== 'function') return;
+      area.get(['siteGroupCatalog'], function (items) {
+        var catalog = items && items.siteGroupCatalog;
+        if (!catalog || typeof catalog !== 'object') return;
+        var groups = catalog.groups || catalog.lists || {};
+        var names = Array.isArray(groups) ? groups.map(function (g) { return g && (g.name || g.id || g); }) : Object.keys(groups || {});
+        mergeKnownGeositeGroups(names);
+      });
+    } catch (error) { /* 测试或受限环境没有 storage.local 时只用内置已知组 */ }
+  }
+
+  function classifyScopeToken(raw) {
+    var token = String(raw == null ? '' : raw).trim();
+    var api = geoTokensApi();
+    if (!token || !api || typeof api.classifyToken !== 'function') return null;
+    if (typeof api.isTokenLike === 'function' && !api.isTokenLike(token)) return null;
+    return api.classifyToken(token);
+  }
+
+  function validateScopeTokens(list) {
+    var errors = [];
+    var warnings = [];
+    mergeKnownGeositeGroups([]);
+    (Array.isArray(list) ? list : []).forEach(function (raw) {
+      var token = String(raw == null ? '' : raw).trim();
+      if (!token) return;
+      var api = geoTokensApi();
+      if (!api) return;
+      var parsed = classifyScopeToken(token);
+      if (!parsed) {
+        // 非令牌的普通域名/通配符模式由后台按既有规则校验，这里不拦截。
+        return;
+      }
+      if (!parsed.ok) {
+        errors.push('作用范围令牌无效：' + token + '（' + (parsed.reason || parsed.error || '格式不正确') + '）');
+        return;
+      }
+      if (parsed.kind === 'geosite' && !(state.knownGeositeGroups && state.knownGeositeGroups[parsed.name])) {
+        warnings.push('未知站点组 ' + token + '：本地站点组目录中没有「' + parsed.name + '」，首次使用时会尝试下载；若组名拼写有误，该令牌不会命中任何站点');
+      }
+    });
+    return { errors: errors, warnings: warnings };
+  }
+
+  function renderScopeWarnings(report) {
+    var el = $('geo-scope-warnings');
+    if (!el) return;
+    var errors = (report && report.errors) || [];
+    var warnings = (report && report.warnings) || [];
+    if (!errors.length && !warnings.length) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'field-note';
+      return;
+    }
+    el.hidden = false;
+    el.className = 'field-note ' + (errors.length ? 'err' : 'warn');
+    el.textContent = errors.concat(warnings).join('；');
+  }
+
+  function precisionChoiceFromConfig(lp) {
+    if (!lp || typeof lp !== 'object' || lp.mode !== 'approximate') return 'off';
+    var radius = Number(lp.radiusMeters != null ? lp.radiusMeters : lp.radius);
+    if (!isFinite(radius) || radius <= 0) return 'off';
+    var best = 'off';
+    var bestDiff = Infinity;
+    PRECISION_CHOICES.forEach(function (choice) {
+      if (!choice.meters) return;
+      var diff = Math.abs(Math.log(radius / choice.meters));
+      if (diff < bestDiff) { bestDiff = diff; best = choice.value; }
+    });
+    return best;
+  }
+
+  function updatePrecisionFields() {
+    var modeEl = $('geo-accuracy-mode');
+    var mode = modeEl ? modeEl.value : 'auto';
+    if ($('geo-accuracy-value-field')) $('geo-accuracy-value-field').hidden = mode !== 'fixed';
+    if ($('geo-accuracy-min-field')) $('geo-accuracy-min-field').hidden = mode !== 'range';
+    if ($('geo-accuracy-max-field')) $('geo-accuracy-max-field').hidden = mode !== 'range';
+    var summary = $('geo-precision-summary');
+    if (!summary) return;
+    var lpEl = $('geo-location-precision');
+    var cadEl = $('geo-precision-cadence');
+    var lpText = lpEl && lpEl.selectedIndex >= 0 ? lpEl.options[lpEl.selectedIndex].textContent : '关闭';
+    var cadText = cadEl && cadEl.selectedIndex >= 0 ? cadEl.options[cadEl.selectedIndex].textContent : '不自动变化';
+    var accText;
+    if (mode === 'fixed') accText = '固定 ' + ($('geo-accuracy-value') ? $('geo-accuracy-value').value : '') + ' 米';
+    else if (mode === 'range') accText = '范围 ' + ($('geo-accuracy-min') ? $('geo-accuracy-min').value : '') + ' ~ ' + ($('geo-accuracy-max') ? $('geo-accuracy-max').value : '') + ' 米';
+    else accText = '自动（按位置与设备类型推断）';
+    summary.textContent = '当前：位置精度 ' + lpText + '；重新随机化节拍 ' + cadText + '；上报精度 ' + accText + '。';
+  }
+
+  function fillPrecisionFields(cfg) {
+    cfg = cfg || {};
+    if ($('geo-location-precision')) $('geo-location-precision').value = precisionChoiceFromConfig(cfg.locationPrecision);
+    if ($('geo-precision-cadence')) $('geo-precision-cadence').value = PRECISION_CADENCES.indexOf(cfg.precisionCadence) >= 0 ? cfg.precisionCadence : 'never';
+    var as = cfg.accuracySetting && typeof cfg.accuracySetting === 'object' ? cfg.accuracySetting : { mode: 'auto' };
+    var mode = ['auto', 'fixed', 'range'].indexOf(as.mode) >= 0 ? as.mode : 'auto';
+    if ($('geo-accuracy-mode')) $('geo-accuracy-mode').value = mode;
+    var base = cfg.accuracy != null && isFinite(Number(cfg.accuracy)) ? Number(cfg.accuracy) : GEO_DEFAULT_ACCURACY_M;
+    if ($('geo-accuracy-value')) $('geo-accuracy-value').value = mode === 'fixed' && as.meters != null ? as.meters : base;
+    if ($('geo-accuracy-min')) $('geo-accuracy-min').value = mode === 'range' && as.min != null ? as.min : 20;
+    if ($('geo-accuracy-max')) $('geo-accuracy-max').value = mode === 'range' && as.max != null ? as.max : 100;
+    updatePrecisionFields();
+  }
+
+  function readAccuracySetting() {
+    var mode = $('geo-accuracy-mode') ? $('geo-accuracy-mode').value : 'auto';
+    if (mode === 'fixed') {
+      var raw = String($('geo-accuracy-value') ? $('geo-accuracy-value').value : '').trim();
+      var meters = Number(raw);
+      if (!raw || !isFinite(meters) || meters < 1 || meters > 10000) return { error: '固定上报精度需为 1 ~ 10000 的整数（米）' };
+      return { setting: { mode: 'fixed', meters: Math.round(meters) } };
+    }
+    if (mode === 'range') {
+      var rawMin = String($('geo-accuracy-min') ? $('geo-accuracy-min').value : '').trim();
+      var rawMax = String($('geo-accuracy-max') ? $('geo-accuracy-max').value : '').trim();
+      var min = Number(rawMin);
+      var max = Number(rawMax);
+      if (!rawMin || !rawMax || !isFinite(min) || !isFinite(max) || min < 1 || max > 10000 || min > max) {
+        return { error: '上报精度范围需满足 1 ≤ 最小 ≤ 最大 ≤ 10000（米）' };
+      }
+      return { setting: { mode: 'range', min: Math.round(min), max: Math.round(max) } };
+    }
+    return { setting: { mode: 'auto' } };
+  }
+
   function fillGeoSpoof(cfg) {
     cfg = cfg || {};
     state.geoSpoof = cfg;
@@ -2204,11 +2939,13 @@
     $('geo-enabled').checked = cfg.enabled === true;
     $('geo-lat').value = cfg.lat != null ? cfg.lat : 0;
     $('geo-lng').value = cfg.lng != null ? cfg.lng : 0;
-    $('geo-accuracy').value = cfg.accuracy != null ? cfg.accuracy : 10;
+    $('geo-accuracy').value = cfg.accuracy != null ? cfg.accuracy : GEO_DEFAULT_ACCURACY_M;
     $('geo-timezone').value = cfg.tzOffset != null ? cfg.tzOffset : 0;
     $('geo-scope-mode').value = cfg.scopeMode || 'all';
     $('geo-scope-list').value = (cfg.scopeList || []).join('\n');
     $('geo-site-locations').value = formatSiteLocations(cfg.siteLocations || []);
+    fillPrecisionFields(cfg);
+    renderScopeWarnings(validateScopeTokens(cfg.scopeList || []));
     if (Array.isArray(cfg.favorites)) state.favorites = cfg.favorites;
     syncFavoriteStar();
     renderSiteLocations();
@@ -2233,6 +2970,11 @@
       setStatus('geo-msg', coords.error, 'err');
       return;
     }
+    var accuracyResult = readAccuracySetting();
+    if (accuracyResult.error) {
+      setStatus('geo-msg', accuracyResult.error, 'err');
+      return;
+    }
     var payload = {
       enabled: $('geo-enabled').checked,
       lat: coords.lat,
@@ -2240,8 +2982,18 @@
       accuracy: Number($('geo-accuracy').value),
       tzOffset: Number($('geo-timezone').value),
       scopeMode: $('geo-scope-mode').value,
-      scopeList: $('geo-scope-list').value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean)
+      scopeList: $('geo-scope-list').value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean),
+      // B3：精度与随机化设置（字段名与后端 getGeoSpoofConfig/setGeoSpoofConfig 对齐）。
+      accuracySetting: accuracyResult.setting,
+      locationPrecision: $('geo-location-precision') ? $('geo-location-precision').value : 'off',
+      precisionCadence: $('geo-precision-cadence') ? $('geo-precision-cadence').value : 'never'
     };
+    var scopeReport = validateScopeTokens(payload.scopeList);
+    renderScopeWarnings(scopeReport);
+    if (scopeReport.errors.length) {
+      setStatus('geo-msg', scopeReport.errors[0], 'err');
+      return;
+    }
     try {
       payload.siteLocations = parseSiteLocations($('geo-site-locations').value);
     } catch (error) {
@@ -2255,7 +3007,9 @@
       syncFavoriteStar();
       state.geoNeedsRefresh = true;
       updateGeoWarnings();
-      setStatus('geo-msg', state.geoSpoof.enabled ? '已保存并启用，刷新网页后生效' : '已保存（未启用）', 'ok');
+      var savedMsg = state.geoSpoof.enabled ? '已保存并启用，刷新网页后生效' : '已保存（未启用）';
+      if (scopeReport.warnings.length) savedMsg += ' 注意：' + scopeReport.warnings[0];
+      setStatus('geo-msg', savedMsg, scopeReport.warnings.length ? 'warn' : 'ok');
     } catch (error) {
       var info = siteLocErrorInfo(error);
       var message = SITE_LOC_ERROR_CODES.indexOf(info.code) >= 0 ? siteLocErrorText(info) : (error.message || '保存失败');
@@ -2266,7 +3020,7 @@
 
   async function clearGeoSpoof() {
     try {
-      state.geoSpoof = await send('setGeoSpoofConfig', { enabled: false, lat: 0, lng: 0, accuracy: 10, tzOffset: 0 });
+      state.geoSpoof = await send('setGeoSpoofConfig', { enabled: false, lat: 0, lng: 0, accuracy: GEO_DEFAULT_ACCURACY_M, tzOffset: 0 });
       fillGeoSpoof(state.geoSpoof);
       renderFavorites();
       state.geoNeedsRefresh = true;
@@ -2855,6 +3609,15 @@
     if (!tokens.length) return;
     for (var i = 0; i < tokens.length; i++) {
       var token = tokens[i];
+      // B3：每站点编辑器的 geosite:/list: 令牌与作用范围同样校验；普通域名/通配符仍交由后台校验。
+      var parsedToken = classifyScopeToken(token);
+      if (parsedToken && !parsedToken.ok) {
+        showSiteLocError({ code: parsedToken.error || 'INVALID_PATTERN', message: '站点模式无效：' + token + '（' + (parsedToken.reason || '格式不正确') + '）' });
+        continue;
+      }
+      if (parsedToken && parsedToken.kind === 'geosite' && !(state.knownGeositeGroups && state.knownGeositeGroups[parsedToken.name])) {
+        setStatus('site-loc-msg', '未知站点组 ' + token + '：本地站点组目录中没有「' + parsedToken.name + '」，首次使用时会尝试下载；若组名拼写有误，该令牌不会命中任何站点', 'warn');
+      }
       var dup = ed.patterns.some(function (p) { return p.toLowerCase() === token.toLowerCase(); });
       if (dup) continue;
       if (ed.patterns.length >= SITE_LOC_MAX_PATTERNS) {
@@ -3391,6 +4154,11 @@
       webrtcEnabled: $('webrtc-enabled').checked,
       antiFingerprint: $('antifp-enabled').checked
     };
+    if (mode === 'custom' && payload.locale && !/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(payload.locale)) {
+      setStatus('signals-msg', '语言标签格式不正确：' + payload.locale + '；应为 BCP-47 形式，例如 zh-CN、en-US、ja-JP', 'err');
+      $('locale-value').focus();
+      return;
+    }
     try {
       state.signals = await send('setSignalSpoofConfig', payload);
       fillSignals(state.signals);
@@ -3404,6 +4172,11 @@
       updateGeoWarnings();
       setStatus('signals-msg', '已保存，刷新网页后生效', 'ok');
     } catch (error) {
+      if (error && error.code === 'INVALID_LANGUAGE') {
+        setStatus('signals-msg', '不支持的语言标签：' + (payload.locale || '（空）') + '；请使用 BCP-47 形式（例如 zh-CN、en-US、ja-JP）', 'err');
+        $('locale-value').focus();
+        return;
+      }
       setStatus('signals-msg', error.message || '保存失败', 'err');
     }
   }
@@ -3589,34 +4362,35 @@
     var text = $('backup').value.trim();
     if (!text) {
       setStatus(statusId, '先粘贴要导入的 JSON。', 'err');
-      return;
+      return false;
     }
     var parsed;
     try {
       parsed = JSON.parse(text);
     } catch (error) {
       setStatus(statusId, '格式错误：JSON 解析失败：' + error.message, 'err');
-      return;
+      return false;
     }
     if (!parsed || typeof parsed !== 'object') {
       setStatus(statusId, '格式错误：备份内容必须是一个 JSON 对象。', 'err');
-      return;
+      return false;
     }
     var report;
     try {
       report = await send('importAll', parsed);
     } catch (error) {
       setStatus(statusId, '格式错误：' + (error.message || '导入失败'), 'err');
-      return;
+      return false;
     }
     if (!report || report.ok === false) {
       var reason = report && report.skipped && report.skipped[0] && report.skipped[0].reason;
       setStatus(statusId, '格式错误：' + (reason || '备份内容无法导入'), 'err');
-      return;
+      return false;
     }
     var summary = formatImportReport(report);
     setStatus(statusId, summary.message, summary.tone);
     await refreshAfterImport();
+    return true;
   }
 
   async function importAll() {
@@ -3745,6 +4519,137 @@
       setStatus('profile-export-msg', '已为「' + name + '」生成 PAC 脚本。', 'ok');
     } catch (error) {
       setStatus('profile-export-msg', error.message || '导出 PAC 失败', 'err');
+    }
+  }
+
+  // B2（ZO 4.3）：按 #pac-compress 选项生成 PAC 并以 Blob 下载为 OmegaProfile_<name>.pac。
+  function triggerTextDownload(text, mime, filename) {
+    var blob = new Blob([text], { type: mime });
+    var url = '';
+    try {
+      if (window.URL && typeof window.URL.createObjectURL === 'function') url = window.URL.createObjectURL(blob);
+    } catch (error) { url = ''; }
+    var isBlobUrl = !!url;
+    if (!url) url = 'data:' + mime + ';charset=utf-8,' + encodeURIComponent(text);
+    var anchor = doc.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = 'none';
+    doc.body.appendChild(anchor);
+    anchor.click();
+    doc.body.removeChild(anchor);
+    if (isBlobUrl) {
+      setTimeout(function () {
+        try { window.URL.revokeObjectURL(url); } catch (error) { /* ignore */ }
+      }, 0);
+    }
+  }
+
+  async function resolveProfileForExport(name) {
+    var all = await send('getAll');
+    var profile = all && all['+' + name] ? all['+' + name] : findProfile(name);
+    if (!profile) {
+      if (name === 'direct') profile = { name: 'direct', profileType: 'DirectProfile' };
+      else if (name === 'system') profile = { name: 'system', profileType: 'SystemProfile' };
+    }
+    if (!profile) throw new Error('找不到情景模式：' + name);
+    return profile;
+  }
+
+  async function downloadPacForSelected() {
+    var name = backupProfileName();
+    if (!name) {
+      setStatus('profile-export-msg', '请选择要下载 PAC 的情景模式。', 'err');
+      return;
+    }
+    var compress = $('pac-compress') ? $('pac-compress').checked === true : false;
+    try {
+      var profile = await resolveProfileForExport(name);
+      var pac = await send('pacForProfile', profile, compress);
+      var text = String(pac || '');
+      if (!text) throw new Error('后台返回了空的 PAC 脚本');
+      var safeName = String(name).replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'profile';
+      var filename = 'OmegaProfile_' + safeName + '.pac';
+      triggerTextDownload(text, 'application/x-ns-proxy-autoconfig', filename);
+      setStatus('profile-export-msg', '已下载 ' + filename + '（' + (compress ? '压缩' : '未压缩') + '，' + text.length + ' 字符）。', 'ok');
+    } catch (error) {
+      setStatus('profile-export-msg', '下载 PAC 失败：' + (error.message || '未知错误'), 'err');
+    }
+  }
+
+  // B2（ZO 4.5）：在线恢复备份 URL —— 仅 http/https、10 秒超时；下载与 JSON 校验通过前不改动本机配置。
+  function restoreTimeoutSignal(ms) {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      return { signal: AbortSignal.timeout(ms), cleanup: function () {} };
+    }
+    if (typeof AbortController !== 'undefined') {
+      var controller = new AbortController();
+      var timer = setTimeout(function () { try { controller.abort(); } catch (error) { /* ignore */ } }, ms);
+      return { signal: controller.signal, cleanup: function () { clearTimeout(timer); } };
+    }
+    return { signal: undefined, cleanup: function () {} };
+  }
+
+  async function restoreBackupFromUrl() {
+    if (state.restoreBusy) return;
+    var input = $('backup-restore-url');
+    var url = String(input ? input.value : '').trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      setStatus('restore-online-msg', '请输入 http:// 或 https:// 开头的备份文件地址（不支持 file:// 等本地协议）', 'err');
+      return;
+    }
+    if (typeof fetch !== 'function') {
+      setStatus('restore-online-msg', '当前环境不支持网络请求，无法在线恢复', 'err');
+      return;
+    }
+    state.restoreBusy = true;
+    var btn = $('restore-online');
+    if (btn) btn.disabled = true;
+    setStatus('restore-online-msg', '正在下载备份（10 秒超时）…', '');
+    var timeout = restoreTimeoutSignal(10000);
+    try {
+      var response;
+      try {
+        response = await fetch(url, { method: 'GET', credentials: 'omit', signal: timeout.signal, cache: 'no-store' });
+      } catch (error) {
+        var errName = String((error && error.name) || '');
+        if (errName === 'TimeoutError' || errName === 'AbortError') {
+          setStatus('restore-online-msg', '请求超时（10 秒）：无法获取备份文件，本机配置未改动', 'err');
+        } else {
+          setStatus('restore-online-msg', '网络错误：无法访问该地址，本机配置未改动（' + ((error && error.message) || errName || '未知错误') + '）', 'err');
+        }
+        return;
+      }
+      if (!response || !response.ok) {
+        var status = response ? response.status : '?';
+        setStatus('restore-online-msg', '下载失败：HTTP ' + status + '，本机配置未改动', 'err');
+        return;
+      }
+      var text = String(await response.text()).trim();
+      if (!text) {
+        setStatus('restore-online-msg', '格式错误：远程返回了空内容，本机配置未改动', 'err');
+        return;
+      }
+      var parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (error) {
+        setStatus('restore-online-msg', '格式错误：远程内容不是有效的 JSON（' + error.message + '），本机配置未改动', 'err');
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        setStatus('restore-online-msg', '格式错误：备份内容必须是一个 JSON 对象，本机配置未改动', 'err');
+        return;
+      }
+      $('backup').value = text;
+      var ok = await importBackup('restore-online-msg');
+      if (ok) setStatus('restore-online-msg', '在线恢复完成：已从链接下载并导入备份。', 'ok');
+    } catch (error) {
+      setStatus('restore-online-msg', '在线恢复失败：' + ((error && error.message) || '未知错误'), 'err');
+    } finally {
+      timeout.cleanup();
+      state.restoreBusy = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -3898,14 +4803,37 @@
     unsupported: '当前环境不支持配置同步'
   };
 
+  var SYNC_BACKEND_LABELS = { gist: 'Gist', webdav: 'WebDAV', builtin: '内置 storage.sync' };
+
+  // B2（ZO 6.7）：把后端错误串分类成可读提示；后端错误格式本身不改，只在此处映射。
+  function classifySyncError(error) {
+    var message = String((error && error.message) || '');
+    var code = String((error && (error.code || error.name)) || '');
+    var status = error && error.status != null ? String(error.status) : '';
+    var raw = code + ' ' + status + ' ' + message;
+    if (/conflict/i.test(message)) return '检测到冲突：远端与本机都有更新。请选择「从远端恢复」或「强制以本机覆盖远端」';
+    if (/GIST_UNAUTHORIZED|GIST_FORBIDDEN|UNAUTHORIZED|FORBIDDEN/i.test(code) || /(^|\D)(401|403)(\D|$)/.test(raw) || /Unauthorized|Bad credentials|invalid token|permission denied/i.test(raw)) {
+      return '凭据无效或无权限（401/403）：请检查 Token / 用户名密码' + (message ? '；' + message : '');
+    }
+    if (/GIST_NOT_FOUND/i.test(code) || /(^|\D)404(\D|$)/.test(raw) || /not found/i.test(raw)) {
+      return '资源不存在（Gist ID/文件）：请检查 Gist ID 或 WebDAV 路径' + (message ? '；' + message : '');
+    }
+    if (/Failed to fetch|NetworkError|network|ENOTFOUND|ECONN|ETIMEDOUT|timed? ?out|网络不可|离线/i.test(raw)) {
+      return '网络不可达，请重试' + (message ? '；' + message : '');
+    }
+    return message || '同步操作失败';
+  }
+
   function syncBackendOf(st) {
     if (st && st.syncBackendType === 'webdav') return 'webdav';
+    if (st && (st.syncBackendType === 'builtin' || st.useBuiltInSync === true)) return 'builtin';
     return 'gist';
   }
 
   function syncSyncBackendFields() {
     var backend = $('sync-backend') ? $('sync-backend').value : 'gist';
-    if ($('sync-gist-fields')) $('sync-gist-fields').hidden = backend !== 'gist';
+    // 内置 storage.sync 仍通过 Gist 后端传输配置，所以 builtin 也显示 Gist ID / Token 字段；仅 WebDAV 隐藏它们。
+    if ($('sync-gist-fields')) $('sync-gist-fields').hidden = backend === 'webdav';
     if ($('sync-webdav-fields')) $('sync-webdav-fields').hidden = backend !== 'webdav';
   }
 
@@ -3921,6 +4849,15 @@
         syncBackendType: 'webdav'
       };
       if (!args.gistToken) args.gistToken = saved.gistToken || '';
+    } else if (backend === 'builtin') {
+      // B2：内置分支明确标记 builtin + useBuiltInSync；表单里填了 Gist 凭据时一并带上（OptionsSync 的传输仍是 Gist 后端），
+      // 未填时省略 gistId/gistToken 键，不因缺少 Gist 字段而在本地校验阶段抛错。
+      args = { syncBackendType: 'builtin', useBuiltInSync: true };
+      var builtinId = String($('sync-gist-id') ? $('sync-gist-id').value : '').trim();
+      var builtinToken = String($('sync-gist-token') ? $('sync-gist-token').value : '');
+      if (!builtinToken) builtinToken = saved.gistToken || '';
+      if (builtinId) args.gistId = builtinId;
+      if (builtinToken) args.gistToken = builtinToken;
     } else {
       args = {
         gistId: String($('sync-gist-id') ? $('sync-gist-id').value : '').trim(),
@@ -3928,7 +4865,6 @@
         syncBackendType: 'gist'
       };
       if (!args.gistToken) args.gistToken = saved.gistToken || '';
-      if (backend === 'builtin') args.useBuiltInSync = true;
     }
     if (extra) {
       Object.keys(extra).forEach(function (key) { args[key] = extra[key]; });
@@ -3940,7 +4876,7 @@
     var st = state.syncState || {};
     var opt = st.syncOptions || '';
     var label = SYNC_STATE_TEXT[opt] || '—';
-    if (opt === 'sync' || opt === 'conflict') label += ' · 后端 ' + syncBackendOf(st);
+    if (opt === 'sync' || opt === 'conflict') label += ' · 后端 ' + (SYNC_BACKEND_LABELS[syncBackendOf(st)] || syncBackendOf(st));
     if (st.lastGistCommit) label += ' · 最近提交 ' + st.lastGistCommit;
     if (opt === 'conflict') label += '。可「从远端恢复」覆盖本机，或「强制以本机覆盖远端」。';
     if ($('sync-status')) $('sync-status').textContent = label;
@@ -3986,6 +4922,7 @@
       if (!args.gistId) { setStatus('sync-msg', '请填写 Gist ID', 'err'); return; }
       if (!args.gistToken) { setStatus('sync-msg', '请填写 GitHub Token（留空时沿用已保存的 Token）', 'err'); return; }
     }
+    // builtin：按约定不做 Gist 字段本地校验，直接交给后台 setOptionsSync（args 已带 syncBackendType:'builtin' 与 useBuiltInSync:true）。
     state.syncBusy = true;
     renderSyncState();
     setStatus('sync-msg', '正在启用同步…', '');
@@ -4001,7 +4938,7 @@
         renderSyncState();
         setStatus('sync-msg', '检测到冲突：远端与本机都有更新。请选择「从远端恢复」或「强制以本机覆盖远端」', 'err');
       } else {
-        setStatus('sync-msg', message || '启用同步失败', 'err');
+        setStatus('sync-msg', classifySyncError(error), 'err');
       }
     } finally {
       state.syncBusy = false;
@@ -4026,7 +4963,7 @@
       }
       await loadSyncUi();
     } catch (error) {
-      setStatus('sync-msg', (error && error.message) || '从远端恢复失败', 'err');
+      setStatus('sync-msg', classifySyncError(error), 'err');
     } finally {
       state.syncBusy = false;
       renderSyncState();
@@ -4046,7 +4983,7 @@
       await loadSyncUi();
       setStatus('sync-msg', '已用本机配置覆盖远端', 'ok');
     } catch (error) {
-      setStatus('sync-msg', (error && error.message) || '覆盖远端失败', 'err');
+      setStatus('sync-msg', classifySyncError(error), 'err');
     } finally {
       state.syncBusy = false;
       renderSyncState();
@@ -4139,6 +5076,7 @@
       watchExternalChanges();
       showPane(paneFromHash(), { scroll: false, focus: false });
       await loadGlobalProfile();
+      refreshKnownGeositeCatalog();
       await loadGeoSpoof();
       await loadSignals();
       await loadSwitchProfiles();
@@ -4292,6 +5230,7 @@
     $('attach-current').addEventListener('click', attachToCurrentProfile);
     $('switch-profile').addEventListener('change', function () {
       resetSwitchForm();
+      resetRuleSetOutput();
       renderSwitchRules();
     });
     $('switch-form').addEventListener('submit', addSwitchRule);
@@ -4309,6 +5248,38 @@
       if (action === 'edit-switch') beginEditSwitch(index);
       else if (action === 'clone-switch') cloneSwitchRule(index);
       else if (action === 'delete-switch') removeSwitchRule(index);
+    });
+    // W1/B0：规则集导入 / 导出卡片按钮（#switch-ruleset-*）。
+    bindRuleSetUi();
+    // B1：按协议凭据面板、密码显隐、自定义颜色、Virtual「以本代理取代…」。
+    PROTOCOLS.forEach(function (proto) {
+      var btn = $('profile-' + proto + '-auth-btn');
+      if (btn) btn.addEventListener('click', function () { openAuthDialog(proto); });
+    });
+    if ($('profile-auth-toggle')) $('profile-auth-toggle').addEventListener('click', function () {
+      var pass = $('profile-auth-pass');
+      var show = pass.type === 'password';
+      pass.type = show ? 'text' : 'password';
+      this.textContent = show ? '隐藏密码' : '显示密码';
+      this.setAttribute('aria-pressed', show ? 'true' : 'false');
+    });
+    if ($('auth-dialog-save')) $('auth-dialog-save').addEventListener('click', saveAuthDialog);
+    if ($('auth-dialog-clear')) $('auth-dialog-clear').addEventListener('click', clearAuthDialog);
+    if ($('auth-dialog-cancel')) $('auth-dialog-cancel').addEventListener('click', closeAuthDialog);
+    if ($('profile-color-custom')) $('profile-color-custom').addEventListener('input', function () {
+      var value = String(this.value || '').trim();
+      if (!value) return;
+      Array.prototype.forEach.call(doc.querySelectorAll('#profile-color-swatches input[name="profile-color"]'), function (input) { input.checked = false; });
+    });
+    Array.prototype.forEach.call(doc.querySelectorAll('#profile-color-swatches input[name="profile-color"]'), function (input) {
+      input.addEventListener('change', function () { if ($('profile-color-custom')) $('profile-color-custom').value = ''; });
+    });
+    if ($('profile-target')) $('profile-target').addEventListener('change', function () { updateInheritedColorNote(); });
+    if ($('profile-replace-btn')) $('profile-replace-btn').addEventListener('click', openReplaceRefPanel);
+    if ($('replace-ref-confirm')) $('replace-ref-confirm').addEventListener('click', confirmReplaceRef);
+    if ($('replace-ref-cancel')) $('replace-ref-cancel').addEventListener('click', function () {
+      if ($('replace-ref-panel')) $('replace-ref-panel').hidden = true;
+      setStatus('replace-ref-msg', '', '');
     });
     $('profile-cancel').addEventListener('click', function () {
       resetProfileForm();
@@ -4339,6 +5310,16 @@
     $('geo-save').addEventListener('click', saveGeoSpoof);
     $('geo-clear').addEventListener('click', clearGeoSpoof);
     $('geo-enabled').addEventListener('change', saveGeoSpoof);
+    // B3：精度卡片控件变化时即时刷新摘要与字段显隐。
+    ['geo-location-precision', 'geo-precision-cadence', 'geo-accuracy-mode', 'geo-accuracy-value', 'geo-accuracy-min', 'geo-accuracy-max'].forEach(function (id) {
+      if ($(id)) {
+        $(id).addEventListener('change', updatePrecisionFields);
+        $(id).addEventListener('input', updatePrecisionFields);
+      }
+    });
+    if ($('geo-scope-list')) $('geo-scope-list').addEventListener('change', function () {
+      renderScopeWarnings(validateScopeTokens(this.value.split(/\r?\n/)));
+    });
     $('signals-save').addEventListener('click', saveSignals);
     if ($('geo-debugger-enabled')) {
       $('geo-debugger-enabled').addEventListener('change', function () { saveDebuggerMode(this.checked); });
@@ -4369,6 +5350,16 @@
     });
     $('badge-text').addEventListener('change', function () {
       saveGeneralSettings({ showResultProfileOnActionBadgeText: $('badge-text').checked });
+    });
+    // B2：三个原版布尔设置（-enableQuickSwitch / -showInspectMenu / -addConditionsToBottom）绑定到 get/setGeneralSettings。
+    if ($('enable-quick-switch')) $('enable-quick-switch').addEventListener('change', function () {
+      saveGeneralSettings({ enableQuickSwitch: this.checked });
+    });
+    if ($('show-inspect-menu')) $('show-inspect-menu').addEventListener('change', function () {
+      saveGeneralSettings({ showInspectMenu: this.checked });
+    });
+    if ($('add-conditions-bottom')) $('add-conditions-bottom').addEventListener('change', function () {
+      saveGeneralSettings({ addConditionsToBottom: this.checked });
     });
     if ($('revert-proxy-changes')) $('revert-proxy-changes').addEventListener('change', function () {
       saveGeneralSettings({ revertProxyChanges: $('revert-proxy-changes').checked });
@@ -4409,6 +5400,11 @@
     if ($('import-file')) $('import-file').addEventListener('change', readImportFile);
     if ($('export-profile')) $('export-profile').addEventListener('click', exportSelectedProfile);
     if ($('export-pac')) $('export-pac').addEventListener('click', exportPacForSelected);
+    if ($('download-pac')) $('download-pac').addEventListener('click', downloadPacForSelected);
+    if ($('restore-online')) $('restore-online').addEventListener('click', restoreBackupFromUrl);
+    if ($('backup-restore-url')) $('backup-restore-url').addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); restoreBackupFromUrl(); }
+    });
     if ($('export-rulelist')) $('export-rulelist').addEventListener('click', exportRuleListForSelected);
     if ($('import-profile')) $('import-profile').addEventListener('click', importProfileFromPaste);
 

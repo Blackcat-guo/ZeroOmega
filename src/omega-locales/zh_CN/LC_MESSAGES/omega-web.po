@@ -1179,3 +1179,199 @@ msgstr "ZeroOmega 的诞生离不开 <a href='https://github.com/zero-peak/ZeroO
 
 msgid "about_license"
 msgstr "ZeroOmega 是<a href='https://www.gnu.org/philosophy/free-sw.zh-cn.html'>自由软件</a>，使用<a href='https://www.gnu.org/licenses/gpl.html'>GNU General Public License</a> 版本 3 及以上授权。"
+
+msgid "popup_profilesHeading"
+msgstr "情景模式"
+
+msgid "popup_keyboardHelp"
+msgstr "快捷键"
+
+msgid "popup_profilesEmpty"
+msgstr "没有可切换的情景模式。"
+
+msgid "popup_externalNamePlaceholder"
+msgstr "情景模式名称"
+
+msgid "popup_externalSave"
+msgstr "保存为情景模式"
+
+msgid "popup_requestErrorTargetLabel"
+msgstr "目标情景模式"
+
+msgid "popup_requestErrorAddSelected"
+msgstr "将所选域名加入自动切换"
+
+msgid "popup_conditionTypeLabel"
+msgstr "条件类型"
+
+msgid "popup_subdomainLevelHint"
+msgstr "切换子域层级"
+
+msgid "popup_conditionHelp"
+msgstr "条件帮助"
+
+msgid "popup_keyboardHelpTitle"
+msgstr "键盘快捷键"
+
+msgid "popup_keyboardHelpClose"
+msgstr "关闭"
+
+msgid "network_title"
+msgstr "网络监视器"
+
+msgid "network_subtitle"
+msgstr "查看当前标签页的网络请求，并快速定位加载失败的资源。"
+
+msgid "network_toggleLabel"
+msgstr "启用网络检测"
+
+msgid "network_toggleHint"
+msgstr "关闭后会停止收集请求并释放网络监视器，直到再次开启。"
+
+msgid "network_currentTab"
+msgstr "当前标签页"
+
+msgid "network_selectTab"
+msgstr "切换标签页"
+
+msgid "network_selectTabAria"
+msgstr "选择要查看的标签页"
+
+msgid "network_connecting"
+msgstr "正在连接…"
+
+msgid "network_statTotal"
+msgstr "请求总数"
+
+msgid "network_statOngoing"
+msgstr "进行中"
+
+msgid "network_statDone"
+msgstr "已完成"
+
+msgid "network_statError"
+msgstr "失败"
+
+msgid "network_errorHeading"
+msgstr "加载失败的资源列表"
+
+msgid "network_errorHint"
+msgstr "这些问题通常来自网络、代理服务器或网站本身。可回到弹窗把这些域名加入自动切换条件。"
+
+msgid "network_requestList"
+msgstr "请求列表"
+
+msgid "network_searchPlaceholder"
+msgstr "搜索地址 / 域名 / 类型 / 方法 / 状态码…"
+
+msgid "network_searchAria"
+msgstr "搜索请求"
+
+msgid "network_clearFilters"
+msgstr "清除过滤"
+
+msgid "network_colTime"
+msgstr "序号 / 时间"
+
+msgid "network_colStatus"
+msgstr "状态"
+
+msgid "network_colStatusCode"
+msgstr "状态码"
+
+msgid "network_colType"
+msgstr "类型"
+
+msgid "network_colMethod"
+msgstr "方法"
+
+msgid "network_colHost"
+msgstr "域名"
+
+msgid "network_colUrl"
+msgstr "地址"
+
+msgid "network_colIp"
+msgstr "远端 IP"
+
+msgid "network_colSize"
+msgstr "大小"
+
+msgid "network_colCache"
+msgstr "缓存"
+
+msgid "network_colProfile"
+msgstr "情景模式"
+
+msgid "network_sortByTime"
+msgstr "按时间排序"
+
+msgid "network_sortByStatusCode"
+msgstr "按状态码排序"
+
+msgid "network_sortBySize"
+msgstr "按大小排序"
+
+msgid "network_ipPlaceholder"
+msgstr "IP"
+
+msgid "network_filterStatusCodeAria"
+msgstr "按状态码过滤"
+
+msgid "network_filterTypeAria"
+msgstr "按类型过滤"
+
+msgid "network_filterMethodAria"
+msgstr "按方法过滤"
+
+msgid "network_filterHostAria"
+msgstr "按域名过滤"
+
+msgid "network_filterIpAria"
+msgstr "按远端 IP 过滤"
+
+msgid "network_filterCacheAria"
+msgstr "按缓存过滤"
+
+msgid "network_filterProfileAria"
+msgstr "按情景模式过滤"
+
+msgid "network_requestsEmpty"
+msgstr "暂无请求。打开或刷新标签页后，这里会显示该标签页的网络请求。"
+
+msgid "network_detailTitle"
+msgstr "请求详情"
+
+msgid "network_detailClose"
+msgstr "关闭"
+
+msgid "network_detailCopyUrl"
+msgstr "复制地址"
+
+msgid "network_detailAddRule"
+msgstr "加为规则"
+
+msgid "network_detailAddRuleTitle"
+msgstr "把该域名加入当前自动切换情景模式"
+
+msgid "tempRules_title"
+msgstr "临时规则管理器"
+
+msgid "tempRules_subtitle"
+msgstr "临时规则仅在本次浏览器会话内生效，重启浏览器后自动清除。"
+
+msgid "tempRules_heading"
+msgstr "当前临时规则"
+
+msgid "tempRules_refresh"
+msgstr "刷新"
+
+msgid "tempRules_clearAll"
+msgstr "清空全部"
+
+msgid "tempRules_clearAllTitle"
+msgstr "清空全部临时规则"
+
+msgid "tempRules_empty"
+msgstr "当前没有临时规则。可以在站点代理弹窗中为站点设置临时规则。"
+

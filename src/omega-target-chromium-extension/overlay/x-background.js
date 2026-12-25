@@ -17,6 +17,8 @@ import "./js/geo_debugger.js"
 import "./geospoof-precision.js"
 // P3-GEO-02：VPN 同步（必须在 background.js 之前加载；只用事件/一次性闸门，无 setInterval）。
 import "./js/vpn_sync.js"
+// T11（GEO F1/F2）：已打开标签页热更新广播 + 一次性精度节拍钟；须在 background.js 之前加载。
+import "./js/geo_fanout.js"
 import "./js/omega_pac.min.js"
 import "./js/omega_target.min.js"
 import "./js/omega_target_chromium_extension.min.js"

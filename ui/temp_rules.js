@@ -36,6 +36,29 @@
     });
   }
 
+  // C3（t15）：从规则对象提取 pattern 或条件摘要；后台未给出条件时返回 ''（渲染为 "—"）。
+  function patternOf(item) {
+    if (!item || typeof item !== 'object') return '';
+    if (typeof item.pattern === 'string' && item.pattern) return item.pattern;
+    if (typeof item.pattern === 'string' && item.pattern === '' && item.conditionType) return String(item.conditionType);
+    var condition = item.condition;
+    if (typeof condition === 'string' && condition) return condition;
+    if (condition && typeof condition === 'object') {
+      var type = condition.conditionType ? String(condition.conditionType) : '';
+      var pattern = typeof condition.pattern === 'string' ? condition.pattern : '';
+      if (type && pattern) return type + ' · ' + pattern;
+      if (pattern) return pattern;
+      if (type) return type;
+      // 其它条件类型（如 HostRegexCondition 等）直接摘要其 pattern/invert 之外的键。
+      var keys = Object.keys(condition);
+      if (keys.length) {
+        try { return JSON.stringify(condition); } catch (e) { return ''; }
+      }
+    }
+    if (item.conditionType) return String(item.conditionType);
+    return '';
+  }
+
   // 后台返回的 _tempProfileRules 是 {domain: {condition, profileName, ...}}；
   // 同时兼容数组形式，便于测试与其他实现。
   function normalizeRules(raw) {
@@ -46,7 +69,11 @@
         var domain = item.domain || item.host ||
           (item.condition && item.condition.pattern) || '';
         if (!domain) return;
-        rules.push({ domain: String(domain), profileName: item.profileName ? String(item.profileName) : '' });
+        rules.push({
+          domain: String(domain),
+          profileName: item.profileName ? String(item.profileName) : '',
+          pattern: patternOf(item)
+        });
       });
     } else if (raw && typeof raw === 'object') {
       Object.keys(raw).forEach(function (domain) {
@@ -54,7 +81,8 @@
         if (!item || typeof item !== 'object') return;
         rules.push({
           domain: String(domain),
-          profileName: item.profileName ? String(item.profileName) : ''
+          profileName: item.profileName ? String(item.profileName) : '',
+          pattern: patternOf(item)
         });
       });
     }
@@ -83,7 +111,17 @@
       profile.className = 'rule-profile';
       profile.textContent = rule.profileName || '未指定';
       meta.appendChild(profile);
+      // C3（t15）：Pattern 列 / 条件摘要（后台 getTempRules 的 condition.pattern）。
+      var meta2 = doc.createElement('span');
+      meta2.className = 'rule-meta rule-pattern-row';
+      meta2.appendChild(doc.createTextNode('Pattern：'));
+      var pattern = doc.createElement('code');
+      pattern.className = 'rule-pattern';
+      pattern.textContent = rule.pattern || '—';
+      if (rule.pattern) pattern.title = rule.pattern;
+      meta2.appendChild(pattern);
       main.appendChild(meta);
+      main.appendChild(meta2);
       li.appendChild(main);
 
       var remove = doc.createElement('button');
@@ -101,6 +139,8 @@
     if (count) count.textContent = state.rules.length ? state.rules.length + ' 条' : '';
     var empty = $('empty');
     if (empty) empty.hidden = !state.loaded || state.rules.length > 0;
+    var clearAll = $('clear-all-temp');
+    if (clearAll) clearAll.disabled = state.busy || !state.loaded || state.rules.length === 0;
   }
 
   async function load() {
@@ -137,9 +177,113 @@
     }
   }
 
+  // C3（t15）：是否后台不认识 clearTempRules（A1 尚未提供时退回逐条删除）。
+  function isNoSuchMethod(error) {
+    if (!error) return false;
+    var text = String(error.message || '') + ' ' + String(error.name || '');
+    return /noSuchMethod|no such method|not a function|is not a function|undefined/i.test(text);
+  }
+
+  // 逐条删除回退：对每条规则调用 addTempRule(domain, profileName, -1)。
+  // 返回 {removed: [domain...], failed: [{domain, message}...]}。
+  async function removeEveryRule(rules) {
+    var removed = [];
+    var failed = [];
+    for (var i = 0; i < rules.length; i++) {
+      var rule = rules[i];
+      try {
+        await send('addTempRule', rule.domain, rule.profileName || null, -1);
+        removed.push(rule.domain);
+        state.rules = state.rules.filter(function (item) { return item.domain !== rule.domain; });
+        render();
+      } catch (error) {
+        failed.push({ domain: rule.domain, message: (error && error.message) || '未知错误' });
+      }
+    }
+    return { removed: removed, failed: failed };
+  }
+
+  // 清空全部临时规则：二次确认 → 优先 send('clearTempRules')（A1 后台方法）；
+  // 若后台返回 noSuchMethod（该方法尚未上线），退回现有逐条 addTempRule(...,-1) 删除。
+  async function clearAllRules() {
+    if (state.busy) return;
+    var targets = state.rules.slice();
+    if (!targets.length) {
+      setStatus('当前没有临时规则。', '');
+      return;
+    }
+    var question = '确定要清空全部 ' + targets.length + ' 条临时规则吗？此操作不可撤销。';
+    if (typeof confirm === 'function') {
+      var confirmed = false;
+      try { confirmed = confirm(question); } catch (e) { confirmed = false; }
+      if (!confirmed) {
+        setStatus('已取消清空临时规则。', '');
+        return;
+      }
+    }
+    state.busy = true;
+    render();
+    setStatus('正在清空全部临时规则…', '');
+    try {
+      var removed = [];
+      var failed = [];
+      var batchOk = false;
+      try {
+        var result = await send('clearTempRules');
+        batchOk = true;
+        removed = result && Array.isArray(result.removed)
+          ? result.removed.slice()
+          : targets.map(function (rule) { return rule.domain; });
+        state.rules = [];
+      } catch (error) {
+        if (!isNoSuchMethod(error)) throw error;
+        // 回退路径：逐条删除。
+        var fallback = await removeEveryRule(targets);
+        removed = fallback.removed;
+        failed = fallback.failed;
+      }
+      render();
+      if (failed.length) {
+        setStatus('已清空 ' + removed.length + ' 条临时规则，' + failed.length + ' 条删除失败：' +
+          failed.map(function (item) { return item.domain + '（' + item.message + '）'; }).join('、'), 'err');
+      } else {
+        setStatus('已清空全部临时规则（' + removed.length + ' 条）', 'ok');
+      }
+    } catch (error) {
+      setStatus('清空临时规则失败：' + ((error && error.message) || '未知错误'), 'err');
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  // C4（t16）：静态文案按浏览器语言应用 i18n；读到用户 uiLanguage 设置后再覆盖。
+  function applyPageLanguage() {
+    var lib = (typeof window !== 'undefined' && (window.ZeroOmegaI18n || window.OmegaI18n)) ||
+      (typeof globalThis !== 'undefined' && (globalThis.ZeroOmegaI18n || globalThis.OmegaI18n)) || null;
+    if (!lib || !doc) return;
+    var nav = (typeof navigator !== 'undefined' && navigator) || {};
+    var browserLanguage = (nav.languages && nav.languages[0]) || nav.language || '';
+    try {
+      lib.apply(doc, lib.resolveLanguage('', browserLanguage));
+    } catch (error) { /* i18n 失败不影响页面功能 */ }
+    try {
+      var pending = send('getGeneralSettings');
+      if (pending && typeof pending.then === 'function') {
+        pending.then(function (settings) {
+          var setting = settings && typeof settings.uiLanguage === 'string' ? settings.uiLanguage : '';
+          if (setting) lib.apply(doc, lib.resolveLanguage(setting, browserLanguage));
+        }).catch(function () {});
+      }
+    } catch (error) { /* 后台不可用时保持浏览器语言 */ }
+  }
+
   function init() {
+    applyPageLanguage();
     var refresh = $('refresh');
     if (refresh) refresh.addEventListener('click', function () { load(); });
+    var clearAll = $('clear-all-temp');
+    if (clearAll) clearAll.addEventListener('click', function () { clearAllRules(); });
     var list = $('rules');
     if (list) {
       list.addEventListener('click', function (event) {

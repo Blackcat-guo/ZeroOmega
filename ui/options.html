@@ -308,6 +308,15 @@
   .msg.ok { color: var(--green); }
   .msg.err { color: var(--red); }
   .status-row { margin-top: 10px; }
+  /* W1/B0：自动切换规则集导入 / 导出卡片（#switch-ruleset-card）。 */
+  .ruleset-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 0; font-size: 12.5px; color: var(--fg-secondary); }
+  .ruleset-stats strong { color: var(--fg); font-weight: 650; font-variant-numeric: tabular-nums; }
+  .ruleset-errors { margin: 8px 0 0; padding: 8px 12px 8px 30px; border-radius: 10px; background: rgba(255, 59, 48, .08); color: var(--red); font-size: 12.5px; line-height: 1.6; }
+  .ruleset-errors:empty { display: none; }
+  .ruleset-errors[hidden] { display: none; }
+  .ruleset-errors li { overflow-wrap: anywhere; }
+  .ruleset-errors li + li { margin-top: 2px; }
+  .ruleset-divider { border: 0; border-top: 1px solid var(--line); margin: 18px 0 14px; }
 
   .table-wrap {
     overflow-x: auto;
@@ -651,19 +660,9 @@
         <label class="field" for="ui-language"><span data-i18n="general.language.label">界面语言</span>
           <div class="select"><select id="ui-language">
             <option value="" data-i18n="general.language.auto">跟随浏览器</option>
+            <!-- C4 口径①：只列出随包真正提供字典的界面语言；其余语言不再可选，避免选中后仍显示中文。 -->
             <option value="zh_CN">简体中文</option>
-            <option value="zh_TW">繁體中文</option>
             <option value="en">English</option>
-            <option value="ja">日本語</option>
-            <option value="de">Deutsch</option>
-            <option value="es">Español</option>
-            <option value="fr">Français</option>
-            <option value="id">Bahasa Indonesia</option>
-            <option value="nl">Nederlands</option>
-            <option value="pt_BR">Português (Brasil)</option>
-            <option value="ru">Русский</option>
-            <option value="sv">Svenska</option>
-            <option value="vi">Tiếng Việt</option>
           </select></div>
         </label>
         <p class="field-note" data-i18n="general.language.hint">选择界面显示语言；更改立即生效。「跟随浏览器」会根据浏览器语言自动选择。</p>
@@ -682,6 +681,27 @@
             <input type="checkbox" id="badge-text">
             <span class="track" aria-hidden="true"></span>
             <span class="switch-text"><span data-i18n="general.badgeText.label">图标角标显示代理名</span><span class="switch-sub" data-i18n="general.badgeText.sub">原版 -showResultProfileOnActionBadgeText</span></span>
+          </label>
+        </div>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="enable-quick-switch">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">启用弹出面板快捷切换<span class="switch-sub">原版 -enableQuickSwitch；开启后可在弹出面板直接点击切换代理</span></span>
+          </label>
+        </div>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="show-inspect-menu" checked>
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">右键菜单显示「检查代理」<span class="switch-sub">原版 -showInspectMenu；在页面右键菜单中加入检查当前站点命中规则的入口</span></span>
+          </label>
+        </div>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="add-conditions-bottom">
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">新增自动切换条件追加到末尾<span class="switch-sub">原版 -addConditionsToBottom；关闭时新条件插入到规则列表顶部</span></span>
           </label>
         </div>
         <div class="form-section" style="margin-top: 16px;">
@@ -810,6 +830,14 @@
             <label class="field" for="profile-bypass" style="margin-top: 14px;"><span>不走代理（每行一个，支持 <code>*.example.com</code>）</span>
               <textarea id="profile-bypass" rows="2" spellcheck="false" placeholder="localhost&#10;127.0.0.1"></textarea>
             </label>
+            <!-- B2（ZO 3.5）：proxyDNS 写入 FixedProfile，由监听模式 / Firefox 消费者读取；未写入时默认开启。 -->
+            <div class="switch-row" style="margin-top: 12px;">
+              <label class="switch">
+                <input type="checkbox" id="proxy-dns" checked>
+                <span class="track" aria-hidden="true"></span>
+                <span class="switch-text">代理 DNS（proxyDNS）<span class="switch-sub">让 SOCKS 代理在远端解析域名，避免本地 DNS 泄露；Firefox 与监听模式读取，Chrome 由浏览器决定解析位置</span></span>
+              </label>
+            </div>
           </div>
 
           <div id="profile-pac-fields" class="form-section" hidden>
@@ -866,6 +894,9 @@
               <div class="select"><select id="profile-target"></select></div>
             </label>
             <p class="field-note" id="profile-target-note">自动切换时所有规则都不命中便使用这个代理；规则可在「自动切换」页维护。</p>
+            <div class="actions" style="margin-top: 8px;">
+              <button id="profile-replace-btn" type="button" class="small" hidden title="把其他情景模式对某个源代理的引用改指向当前编辑的虚拟代理">以本代理取代…</button>
+            </div>
           </div>
 
           <div id="profile-per-protocol" class="form-section">
@@ -880,6 +911,7 @@
               </select></div>
               <input id="profile-http-host" type="text" autocomplete="off" spellcheck="false" aria-label="HTTP 分支主机" placeholder="主机（留空沿用主端点）">
               <input id="profile-http-port" type="number" min="1" max="65535" step="1" inputmode="numeric" aria-label="HTTP 分支端口" placeholder="端口">
+              <button id="profile-http-auth-btn" type="button" class="small proto-auth-btn" data-auth-proto="http" title="设置 HTTP 分支的代理认证凭据">凭据</button>
             </div>
             <div class="proto-row" data-proto="https">
               <span class="proto-name">HTTPS</span>
@@ -891,6 +923,7 @@
               </select></div>
               <input id="profile-https-host" type="text" autocomplete="off" spellcheck="false" aria-label="HTTPS 分支主机" placeholder="主机（留空沿用主端点）">
               <input id="profile-https-port" type="number" min="1" max="65535" step="1" inputmode="numeric" aria-label="HTTPS 分支端口" placeholder="端口">
+              <button id="profile-https-auth-btn" type="button" class="small proto-auth-btn" data-auth-proto="https" title="设置 HTTPS 分支的代理认证凭据">凭据</button>
             </div>
             <div class="proto-row" data-proto="ftp">
               <span class="proto-name">FTP <small>Chrome 不生效</small></span>
@@ -902,6 +935,7 @@
               </select></div>
               <input id="profile-ftp-host" type="text" autocomplete="off" spellcheck="false" aria-label="FTP 分支主机" placeholder="主机（留空沿用主端点）">
               <input id="profile-ftp-port" type="number" min="1" max="65535" step="1" inputmode="numeric" aria-label="FTP 分支端口" placeholder="端口">
+              <button id="profile-ftp-auth-btn" type="button" class="small proto-auth-btn" data-auth-proto="ftp" title="设置 FTP 分支的代理认证凭据">凭据</button>
             </div>
           </div>
 
@@ -915,10 +949,13 @@
                 <input id="profile-auth-pass" type="password" autocomplete="new-password" placeholder="代理服务器要求的密码">
               </label>
             </div>
+            <div class="actions" style="margin-top: 8px;">
+              <button id="profile-auth-toggle" type="button" class="small" aria-pressed="false" aria-controls="profile-auth-pass">显示密码</button>
+            </div>
             <ul class="auth-hints" id="profile-auth-hints">
-              <li>认证仅对 HTTP / HTTPS 代理生效，SOCKS 代理不支持在浏览器里填写用户名和密码。</li>
+              <li>认证仅对 HTTP / HTTPS 代理生效；SOCKS4 / SOCKS5 凭据需浏览器自身支持（浏览器不提供 SOCKS 用户名密码输入）。</li>
               <li>凭据以明文保存在本机浏览器存储中，不会加密或上传到云端，请勿在共享设备上保存。</li>
-              <li>这里只设置主端点的认证；按协议分设分支已有的凭据会保持原样，编辑时留空密码表示不修改。</li>
+              <li>这里只设置主端点（fallbackProxy）的认证；按协议分设的 HTTP / HTTPS / FTP 分支请点各行「凭据」单独设置，保存时与主端点凭据合并写入、互不覆盖。PAC 模式下认证对所有走该代理的站点生效。</li>
             </ul>
           </div>
 
@@ -935,6 +972,12 @@
               <label class="swatch" title="紫"><input type="radio" name="profile-color" value="#af52de"><span class="swatch-dot" style="background:#af52de" aria-hidden="true"></span><span class="swatch-text">紫</span></label>
               <label class="swatch" title="粉"><input type="radio" name="profile-color" value="#ff2d55"><span class="swatch-dot" style="background:#ff2d55" aria-hidden="true"></span><span class="swatch-text">粉</span></label>
             </div>
+            <div class="actions" style="margin-top: 10px; align-items: center;">
+              <label class="field" for="profile-color-custom" style="margin: 0;"><span>自定义颜色（#rrggbb，可选）</span>
+                <input id="profile-color-custom" type="text" autocomplete="off" spellcheck="false" maxlength="7" placeholder="#0a84ff">
+              </label>
+            </div>
+            <p id="profile-color-inherited" class="field-note" hidden></p>
           </div>
 
           <div class="actions">
@@ -944,6 +987,38 @@
           </div>
         </form>
         <ul id="profile-list" class="profile-list"></ul>
+      </div>
+      <!-- B1：按协议分支的代理认证编辑面板（纯 DOM，无外部依赖） -->
+      <div id="auth-dialog" class="card" role="dialog" aria-modal="false" aria-labelledby="auth-dialog-title" hidden>
+        <h4 id="auth-dialog-title">按协议分支凭据</h4>
+        <p class="field-note" id="auth-dialog-proto-note">为当前分支单独设置代理认证；留空用户名与密码表示清除该分支凭据。</p>
+        <div class="grid">
+          <label class="field" for="auth-dialog-user"><span>用户名</span>
+            <input id="auth-dialog-user" type="text" autocomplete="off" spellcheck="false" placeholder="该分支的认证用户名">
+          </label>
+          <label class="field" for="auth-dialog-pass"><span>密码</span>
+            <input id="auth-dialog-pass" type="password" autocomplete="new-password" placeholder="该分支的认证密码">
+          </label>
+        </div>
+        <div class="actions">
+          <button id="auth-dialog-save" type="button" class="primary">保存该分支凭据</button>
+          <button id="auth-dialog-clear" type="button">清除该分支凭据</button>
+          <button id="auth-dialog-cancel" type="button">取消</button>
+          <span id="auth-dialog-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+      <!-- B1：「以本代理取代…」引用重定向面板：把 from 的引用改指向当前编辑的虚拟代理 -->
+      <div id="replace-ref-panel" class="card" role="dialog" aria-modal="false" aria-labelledby="replace-ref-title" hidden>
+        <h4 id="replace-ref-title">以本代理取代…</h4>
+        <p class="field-note">选择被其他情景模式引用的源代理；确认后，所有指向源代理的引用（自动切换规则、虚拟代理目标、规则列表目标等）都会改指向当前编辑的代理 <strong id="replace-ref-target-name"></strong>。</p>
+        <label class="field" for="replace-ref-from"><span>要被取代的源代理（from）</span>
+          <div class="select"><select id="replace-ref-from"></select></div>
+        </label>
+        <div class="actions">
+          <button id="replace-ref-confirm" type="button" class="primary">确认取代</button>
+          <button id="replace-ref-cancel" type="button">取消</button>
+          <span id="replace-ref-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
       </div>
     </section>
 
@@ -1038,6 +1113,71 @@
           </table>
         </div>
         <p id="switch-empty" class="empty" hidden>这个情景模式还没有规则。</p>
+      </div>
+      <!-- W1/B0：自动切换规则集导入 / 导出（Switchy 行格式 / AutoProxy / Omega JSON） -->
+      <div class="card" id="switch-ruleset-card">
+        <h3 data-i18n="switch.ruleset.title">导入 / 导出规则集</h3>
+        <p class="footnote" data-i18n="switch.ruleset.hint">把 Switchy 行格式、AutoProxy 或 Omega JSON 规则粘贴到下方导入；也可以把当前自动切换情景模式的规则导出为文本，复制或下载保存。</p>
+        <label class="field" for="switch-ruleset-text"><span data-i18n="switch.ruleset.text">规则文本</span>
+          <textarea id="switch-ruleset-text" rows="6" spellcheck="false" placeholder="*.example.com proxy&#10;||ads.example.com^" data-i18n-placeholder="switch.ruleset.textPlaceholder"></textarea>
+        </label>
+        <div class="grid form-grid">
+          <label class="field" for="switch-ruleset-format"><span data-i18n="switch.ruleset.format">导入格式</span>
+            <div class="select"><select id="switch-ruleset-format">
+              <option value="auto" data-i18n="switch.ruleset.formatAuto">自动识别</option>
+              <option value="switchy" data-i18n="switch.ruleset.formatSwitchy">Switchy 行格式</option>
+              <option value="autoproxy" data-i18n="switch.ruleset.formatAutoProxy">AutoProxy</option>
+              <option value="omega" data-i18n="switch.ruleset.formatOmega">Omega JSON</option>
+            </select></div>
+          </label>
+          <label class="field" for="switch-ruleset-default-target"><span data-i18n="switch.ruleset.defaultTarget">目标代理（规则行没有目标列时使用）</span>
+            <div class="select"><select id="switch-ruleset-default-target"></select></div>
+          </label>
+          <label class="field" for="switch-ruleset-mode"><span data-i18n="switch.ruleset.mode">导入模式</span>
+            <div class="select"><select id="switch-ruleset-mode">
+              <option value="merge" data-i18n="switch.ruleset.modeMerge">合并（追加，跳过已有重复规则）</option>
+              <option value="replace" data-i18n="switch.ruleset.modeReplace">替换（清空旧规则后写入，需确认）</option>
+            </select></div>
+          </label>
+          <label class="field" for="switch-ruleset-invalid"><span data-i18n="switch.ruleset.invalid">遇到非法行</span>
+            <div class="select"><select id="switch-ruleset-invalid">
+              <option value="strict" data-i18n="switch.ruleset.invalidStrict">严格（整批拒绝，不改规则）</option>
+              <option value="skip" data-i18n="switch.ruleset.invalidSkip">跳过非法行，导入其余规则</option>
+            </select></div>
+          </label>
+        </div>
+        <div class="actions">
+          <button id="switch-ruleset-import" class="primary" type="button" data-i18n="switch.ruleset.import">导入规则集</button>
+          <span id="switch-ruleset-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
+        <div id="switch-ruleset-summary" aria-live="polite" hidden>
+          <p class="ruleset-stats" id="switch-ruleset-stats">
+            <span><span data-i18n="switch.ruleset.added">新增</span> <strong id="switch-ruleset-count-added">0</strong></span>
+            <span><span data-i18n="switch.ruleset.duplicates">重复</span> <strong id="switch-ruleset-count-duplicates">0</strong></span>
+            <span><span data-i18n="switch.ruleset.skipped">跳过</span> <strong id="switch-ruleset-count-skipped">0</strong></span>
+          </p>
+          <ul id="switch-ruleset-errors" class="ruleset-errors"></ul>
+        </div>
+        <hr class="ruleset-divider">
+        <div class="grid form-grid">
+          <label class="field" for="switch-ruleset-export-format"><span data-i18n="switch.ruleset.exportFormat">导出格式</span>
+            <div class="select"><select id="switch-ruleset-export-format">
+              <option value="switchy" data-i18n="switch.ruleset.formatSwitchy">Switchy 行格式</option>
+              <option value="autoproxy" data-i18n="switch.ruleset.formatAutoProxy">AutoProxy</option>
+              <option value="omega" data-i18n="switch.ruleset.formatOmega">Omega JSON</option>
+            </select></div>
+          </label>
+        </div>
+        <div class="actions">
+          <button id="switch-ruleset-export" type="button" data-i18n="switch.ruleset.export">导出当前规则集</button>
+          <button id="switch-ruleset-copy" type="button" data-i18n="switch.ruleset.copy">复制</button>
+          <button id="switch-ruleset-download" type="button" data-i18n="switch.ruleset.download">下载</button>
+          <span id="switch-ruleset-export-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
+        <ul id="switch-ruleset-export-errors" class="ruleset-errors" hidden></ul>
+        <label class="field" for="switch-ruleset-export-text"><span data-i18n="switch.ruleset.exportText">导出结果</span>
+          <textarea id="switch-ruleset-export-text" rows="5" readonly spellcheck="false"></textarea>
+        </label>
       </div>
       <div class="card">
         <h3>新建自动切换情景模式</h3>
@@ -1159,7 +1299,7 @@
             <input id="geo-lng" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="116.4074">
           </label>
           <label class="field" for="geo-accuracy"><span>精度（米）</span>
-            <input id="geo-accuracy" type="number" step="1" min="0" inputmode="decimal" value="10">
+            <input id="geo-accuracy" type="number" step="1" min="1" max="10000" inputmode="decimal" value="45">
           </label>
           <label class="field" for="geo-timezone"><span>时区偏移（UTC 小时，-12 ~ 14）</span>
             <input id="geo-timezone" type="number" step="0.5" min="-12" max="14" inputmode="decimal" value="0">
@@ -1172,6 +1312,52 @@
           <span id="geo-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
       </div>
+      <!-- B3（GEO 11.1 / 11.3 / 14.1）：位置随机化精度与 accuracy 三态 -->
+      <div class="card" id="geo-precision-card">
+        <h3>位置随机化与精度</h3>
+        <p class="field-note">近似位置会在以真实坐标为中心、指定半径的圆盘内均匀取点，避免每次请求都暴露完全相同的坐标；节拍到点后由后台一次性闹钟重新取点（无常驻定时器）。已打开的页面在节拍到点时由广播更新，页面初次注入后不会每秒变化。</p>
+        <div class="grid">
+          <label class="field" for="geo-location-precision"><span>位置精度（对外坐标）</span>
+            <div class="select"><select id="geo-location-precision">
+              <option value="off">关闭（使用精确坐标）</option>
+              <option value="100m">约 100 米</option>
+              <option value="200m">约 200 米</option>
+              <option value="500m">约 500 米</option>
+              <option value="1km">约 1 公里</option>
+              <option value="2km">约 2 公里</option>
+              <option value="5km">约 5 公里</option>
+              <option value="10km">约 10 公里</option>
+            </select></div>
+          </label>
+          <label class="field" for="geo-precision-cadence"><span>重新随机化节拍</span>
+            <div class="select"><select id="geo-precision-cadence">
+              <option value="never">不自动变化（每个种子固定）</option>
+              <option value="session">每次浏览器会话</option>
+              <option value="hour">每小时</option>
+              <option value="day">每天</option>
+            </select></div>
+          </label>
+        </div>
+        <div class="grid" style="margin-top: 12px;">
+          <label class="field" for="geo-accuracy-mode"><span>上报精度模式（accuracySetting）</span>
+            <div class="select"><select id="geo-accuracy-mode">
+              <option value="auto">自动（按位置与设备类型推断）</option>
+              <option value="fixed">固定值（米）</option>
+              <option value="range">随机范围（最小 ~ 最大，米）</option>
+            </select></div>
+          </label>
+          <label class="field" for="geo-accuracy-value" id="geo-accuracy-value-field" hidden><span>固定上报精度（米，1 ~ 10000）</span>
+            <input id="geo-accuracy-value" type="number" min="1" max="10000" step="1" inputmode="numeric" value="45">
+          </label>
+          <label class="field" for="geo-accuracy-min" id="geo-accuracy-min-field" hidden><span>最小上报精度（米，1 ~ 10000）</span>
+            <input id="geo-accuracy-min" type="number" min="1" max="10000" step="1" inputmode="numeric" value="20">
+          </label>
+          <label class="field" for="geo-accuracy-max" id="geo-accuracy-max-field" hidden><span>最大上报精度（米，1 ~ 10000）</span>
+            <input id="geo-accuracy-max" type="number" min="1" max="10000" step="1" inputmode="numeric" value="100">
+          </label>
+        </div>
+        <p id="geo-precision-summary" class="field-note" role="status" aria-live="polite"></p>
+      </div>
       <div class="card">
         <h3>作用范围</h3>
         <label class="field" for="geo-scope-mode"><span>在哪些站点生效</span>
@@ -1181,9 +1367,10 @@
             <option value="denylist">白名单以外</option>
           </select></div>
         </label>
-        <label class="field" for="geo-scope-list"><span>站点列表（每行一个：example.com / *.example.com / =mail.example.com）</span>
-          <textarea id="geo-scope-list" rows="2" spellcheck="false"></textarea>
+        <label class="field" for="geo-scope-list"><span>站点列表（每行一个：example.com / *.example.com / =mail.example.com / geosite:netflix / list:https://…/rules.txt）</span>
+          <textarea id="geo-scope-list" rows="2" spellcheck="false" placeholder="example.com&#10;geosite:netflix&#10;list:https://example.com/rules.txt"></textarea>
         </label>
+        <p id="geo-scope-warnings" class="field-note" role="status" aria-live="polite" hidden></p>
       </div>
       <!-- P3-GEO-06：每站点位置可视化编辑器（列表屏 + Sites 多 chip + Location 复用搜索/收藏 + 8 错误码 + 每行状态） -->
       <div class="card" id="site-loc-card">
@@ -1236,7 +1423,7 @@
               <input id="site-loc-lng" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="139.6503">
             </label>
             <label class="field" for="site-loc-accuracy"><span>精度（米）</span>
-              <input id="site-loc-accuracy" type="number" step="1" min="0" inputmode="decimal" value="10">
+              <input id="site-loc-accuracy" type="number" step="1" min="1" max="10000" inputmode="decimal" value="45">
             </label>
             <label class="field" for="site-loc-tz-offset"><span>时区偏移（UTC 小时，-12 ~ 14）</span>
               <input id="site-loc-tz-offset" type="number" step="0.5" min="-12" max="14" inputmode="decimal" value="0">
@@ -1318,8 +1505,21 @@
           </select>
         </label>
         <label class="field" for="locale-value" style="margin-top: 14px;"><span>语言标签（custom 模式使用；match 模式按上方时区与每站点位置时区推断）</span>
-          <input id="locale-value" type="text" autocomplete="off" spellcheck="false" placeholder="zh-CN / en-US / ja-JP">
+          <input id="locale-value" type="text" list="locale-candidates" autocomplete="off" spellcheck="false" placeholder="zh-CN / en-US / ja-JP">
         </label>
+        <datalist id="locale-candidates">
+          <option value="zh-CN"></option><option value="zh-TW"></option><option value="zh-HK"></option>
+          <option value="en-US"></option><option value="en-GB"></option><option value="ja-JP"></option>
+          <option value="ko-KR"></option><option value="fr-FR"></option><option value="de-DE"></option>
+          <option value="es-ES"></option><option value="pt-BR"></option><option value="pt-PT"></option>
+          <option value="it-IT"></option><option value="nl-NL"></option><option value="sv-SE"></option>
+          <option value="da-DK"></option><option value="fi-FI"></option><option value="nb-NO"></option>
+          <option value="pl-PL"></option><option value="ru-RU"></option><option value="uk-UA"></option>
+          <option value="tr-TR"></option><option value="ar-SA"></option><option value="he-IL"></option>
+          <option value="hi-IN"></option><option value="th-TH"></option><option value="vi-VN"></option>
+          <option value="id-ID"></option><option value="ms-MY"></option><option value="tl-PH"></option>
+        </datalist>
+        <p class="field-note">语言标签使用 BCP-47 形式（如 <code>ja-JP</code>、<code>en-US</code>）；格式不正确时保存会被拒绝并在此提示。match 模式不需要填写。</p>
       </div>
       <div class="card">
         <h3>其他通道</h3>
@@ -1411,8 +1611,16 @@
           <button id="export-profile" type="button" data-i18n="backup.exportProfile">导出此情景模式（JSON）</button>
           <button id="export-pac" type="button" data-i18n="backup.exportPac">导出 PAC</button>
           <button id="export-rulelist" type="button" data-i18n="backup.exportRuleList">导出旧规则列表</button>
+          <button id="download-pac" type="button">下载 .pac 文件</button>
         </div>
-        <p class="field-note">导出的内容会显示在上方「配置 JSON」文本框。「导出 PAC」生成当前情景模式的 PAC 脚本；「导出旧规则列表」仅适用于自动切换 / 虚拟代理等规则列表。</p>
+        <div class="switch-row" style="margin-top: 8px;">
+          <label class="switch">
+            <input type="checkbox" id="pac-compress" checked>
+            <span class="track" aria-hidden="true"></span>
+            <span class="switch-text">压缩 PAC 脚本<span class="switch-sub">下载与导出时向后台传 compress=true（精简重复规则、减小脚本体积）；取消勾选则输出未压缩 PAC</span></span>
+          </label>
+        </div>
+        <p class="field-note">导出的内容会显示在上方「配置 JSON」文本框。「导出 PAC」生成当前情景模式的 PAC 脚本；「下载 .pac 文件」按「压缩 PAC 脚本」选项生成并以 <code>OmegaProfile_&lt;名称&gt;.pac</code> 直接下载；「导出旧规则列表」仅适用于自动切换 / 虚拟代理等规则列表。</p>
         <p id="profile-export-msg" class="msg status-row" role="status" aria-live="polite"></p>
         <label class="field" for="profile-import-text" style="margin-top: 14px;"><span>粘贴单个情景模式 JSON 导入</span>
           <textarea id="profile-import-text" rows="4" spellcheck="false" placeholder='{"name":"我的代理","profileType":"FixedProfile","fallbackProxy":{"scheme":"http","host":"127.0.0.1","port":7890}}'></textarea>
@@ -1422,6 +1630,17 @@
           <span id="profile-import-msg" class="msg" role="status" aria-live="polite"></span>
         </div>
         <p class="field-note">只导入一个情景模式；同名的自定义情景模式会被拒绝覆盖（请先改名或删除旧的），内置代理不可覆盖。每个情景模式行上的「导出」按钮也能生成同样的 JSON。</p>
+      </div>
+      <div class="card" id="backup-online-card">
+        <h3>从链接在线恢复</h3>
+        <p class="field-note">填写托管在网上的备份 JSON 地址（仅接受 http/https），点击「在线恢复」会下载（10 秒超时）并在校验 JSON 后复用上方导入流程；下载或格式校验失败时不会改动本机现有配置。</p>
+        <label class="field" for="backup-restore-url"><span>备份文件 URL</span>
+          <input id="backup-restore-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/zeroomega-backup.json">
+        </label>
+        <div class="actions">
+          <button id="restore-online" type="button" class="primary">在线恢复</button>
+          <span id="restore-online-msg" class="msg" role="status" aria-live="polite"></span>
+        </div>
       </div>
       <div class="card">
         <h3>同步（Gist / WebDAV / 内置 storage.sync）</h3>
@@ -1509,12 +1728,14 @@
         <h3>外发请求清单</h3>
         <p class="field-note" style="margin-top: 0;">本扩展没有遥测、统计或广告。除代理请求与站点规则外，只有下列位置服务可能被外发；每项都标明当前版本是否启用，未启用的项不会产生任何请求。</p>
         <ul class="about-list" id="about-outbound-list">
-          <li><strong>Nominatim 城市搜索（正向 / 反向）</strong>：<code>nominatim.openstreetmap.org</code> — <strong>已启用</strong>。仅在你点击「搜索」或选择结果时发送输入的查询文本或坐标，用于返回城市名与经纬度；不携带浏览记录或账号信息。</li>
-          <li><strong>geo-tz 时区边界 CDN</strong>：<code>cdn.geospoof.com/geo-tz/</code> — <strong>未启用</strong>（当前版本不下载上游时区边界分片，不请求该域）。</li>
-          <li><strong>site groups 目录指针</strong>：<code>cdn.geospoof.com/site-groups/</code> — <strong>未启用</strong>（当前版本未实现 site groups 下载）。</li>
-          <li><strong>list link 列表主机</strong>：由用户填写的 https 列表 URL 主机 — <strong>未启用</strong>（当前版本未实现从链接下载列表）。</li>
-          <li><strong>IP echo（公网 IP 检测，4 个端点）</strong>：<code>checkip.amazonaws.com</code>、<code>www.cloudflare.com/cdn-cgi/trace</code>、<code>whatismyip.akamai.com</code>、<code>api.ipify.org</code> — <strong>未启用</strong>（当前版本未实现 VPN 同步 / IP 检测）。</li>
-          <li><strong>geo 地理定位（4 个服务）</strong>：<code>get.geojs.io</code>、<code>free.freeipapi.com</code>、<code>reallyfreegeoip.org</code>、<code>ipinfo.io</code> — <strong>未启用</strong>（当前版本未实现 IP 地理定位）。</li>
+          <li data-outbound="nominatim"><strong>Nominatim 城市搜索（正向 / 反向）</strong>：<code>nominatim.openstreetmap.org</code> — <strong>按需启用</strong>。仅在你点击「搜索」或选择结果时发送输入的查询文本或坐标，用于返回城市名与经纬度；不携带浏览记录或账号信息，反向结果只在本机缓存。</li>
+          <li data-outbound="geo-tz"><strong>geo-tz 时区边界 CDN</strong>：<code>cdn.geospoof.com/geo-tz/</code> — <strong>未使用</strong>。时区由内置 IANA 名称表与浏览器 Intl 解析，不下载上游时区边界分片，不请求该域。</li>
+          <li data-outbound="site-groups"><strong>站点组目录与数据（site groups）</strong>：<code>blackcat-guo.github.io/ZeroOmega/site-groups/v1/latest.json</code> — <strong>按需启用</strong>。仅当作用范围或每站点位置使用 <code>geosite:</code> 令牌、或你手动刷新站点组时，才按目录指针下载目录与对应组数据（每 7 天由 chrome.alarms 检查一次更新；失败保留旧副本）。</li>
+          <li data-outbound="list-links"><strong>外链规则列表主机（list link）</strong>：由你在规则中填写的 https 列表 URL 主机 — <strong>按需启用</strong>。仅当使用 <code>list:https://…</code> 令牌时由后台下载对应列表（仅 https、不带凭据、最多 5 次跳转、单文件 ≤ 10 MB、缓存 24 小时；失败保留旧副本并冷却 5 分钟）。</li>
+          <li data-outbound="vpn-ip-echo"><strong>IP echo（公网 IP 检测，4 个端点，顺序故障转移）</strong>：<code>checkip.amazonaws.com</code>、<code>www.cloudflare.com/cdn-cgi/trace</code>、<code>whatismyip.akamai.com</code>、<code>api.ipify.org</code> — <strong>默认关闭，按需启用</strong>。仅在「VPN 同步」开启后点击「立即同步」、代理切换或页面活动触发检测时访问，用于获取当前出口 IP。</li>
+          <li data-outbound="vpn-geo"><strong>geo 地理定位（4 个服务，并行取最快结果）</strong>：<code>get.geojs.io</code>、<code>freeipapi.com</code>、<code>reallyfreegeoip.org</code>、<code>ipinfo.io</code> — <strong>默认关闭，按需启用</strong>。仅在 VPN 同步检测到出口 IP 后查询该 IP 的城市、经纬度与时区；结果在本机缓存 30 天，关闭同步即清除。</li>
+          <li data-outbound="sync-backends"><strong>配置同步（Gist / WebDAV / 内置 storage.sync）</strong>：<code>api.github.com</code>（或自建 Gist 主机）、你填写的 WebDAV 地址、浏览器账号的 <code>storage.sync</code> — <strong>默认关闭，按需启用</strong>。仅在你配置并启用同步后访问；凭据只保存在本机同步状态，不写入导出的备份。</li>
+          <li data-outbound="rule-subscriptions"><strong>PAC / 规则列表订阅地址</strong>：由你为情景模式填写的 http/https 地址 — <strong>按需启用</strong>。保存、点击「立即更新」或按订阅周期（默认 1440 分钟，可设 0 关闭）时由后台下载；失败保留旧脚本/旧规则。</li>
         </ul>
       </div>
       <div class="card about-card" id="about-privacy">
@@ -1530,34 +1751,37 @@
       </div>
       <div class="card about-card">
         <h3>能力边界</h3>
-        <p class="field-note" style="margin-top: 0;">以下五条说明本扩展“不做什么”，避免误解：</p>
+        <p class="field-note" style="margin-top: 0;">以下六条说明本扩展“不做什么”，避免误解：</p>
         <ul class="about-list" id="about-boundaries">
           <li>位置与时区伪装只改写已注入页面里可由内容脚本覆盖的 Web API，不会改变真实网络出口 IP；请同时使用代理并核对出口位置。</li>
           <li>浏览器保留页面（如 chrome://、扩展商店、内置 PDF 查看器）无法注入脚本，伪装与站点代理在这些页面不生效。</li>
-          <li>浏览器原生权限、企业策略、系统级定位与系统时钟不受扩展控制，扩展也不能绕过它们。</li>
+          <li>浏览器原生权限、企业策略、系统级定位与系统时钟不受扩展控制，扩展也不能绕过它们；未开启「引擎级时区」时，Web Worker 与网络层看到的是浏览器真实时区。</li>
           <li>反指纹加固只覆盖本扩展明确列出的 API，不是完整的浏览器沙箱、VPN 或隐私套件，不能防止所有指纹识别。</li>
-          <li>需要 debugger、webNavigation 等额外权限的高级能力属于后续阶段；当前 P1 版本不申请这些权限，也不进行调试器级拦截。</li>
+          <li><code>debugger</code> 为清单声明的必需权限，但只在「位置与时区 → 引擎级时区（Chrome debugger）」开启后才会附加到标签页，用于 Emulation.setTimezoneOverride；开启期间浏览器顶部会显示「已开始调试此浏览器」提示条，关闭即解除。<code>webNavigation</code> 与 <code>idle</code> 为可选权限，仅在授予后分别用于早期时区挂接与 VPN 同步的活动触发。</li>
+          <li>WebRTC 隐私策略（默认关闭）可限制为仅中继（需可用 TURN 服务器，否则 WebRTC 不可用）、禁用非代理 UDP 或停用 PeerConnection；它只改写浏览器策略与暴露地址，不保证覆盖所有版本与网络环境。</li>
         </ul>
       </div>
       <div class="card about-card">
         <h3>已知限制</h3>
-        <p class="field-note" style="margin-top: 0;">以下是当前版本明确的 15 项限制，未列出的组合行为可能随浏览器版本变化：</p>
+        <p class="field-note" style="margin-top: 0;">以下是当前版本明确的 17 项限制，未列出的组合行为可能随浏览器版本变化：</p>
         <ol class="about-list" id="about-limitations">
           <li>chrome://、扩展商店等浏览器保留页面无法注入，位置伪装不生效。</li>
-          <li>Chrome 已移除代理设置中的 FTP 协议支持，界面里的 FTP 分支仅为兼容旧配置保留，实际不生效。</li>
-          <li>SOCKS4 / SOCKS5 代理不支持在浏览器里填写用户名和密码，代理认证仅对 HTTP / HTTPS 生效。</li>
+          <li>Chrome 已移除代理设置中的 FTP 协议支持，界面里的 FTP 分支仅为兼容旧配置保留，实际不生效；FTP 分支凭据同样不再被 Chrome 使用。</li>
+          <li>SOCKS4 / SOCKS5 代理不支持在浏览器里填写用户名和密码，代理认证仅对 HTTP / HTTPS 生效；SOCKS5 凭据需浏览器自身支持。</li>
           <li>代理凭据与设置以明文保存在本机浏览器存储中，不会加密或上传；请勿在共享设备上保存。</li>
-          <li>PAC 脚本地址需自行托管且可被浏览器访问，离线或地址不可达时可能无法生效。</li>
-          <li>编辑已有 PAC 情景模式当前仅支持改名与颜色，PAC 地址不可修改，需要更换地址请删除后重新创建。</li>
-          <li>已有非默认颜色的情景模式无法通过界面清回“无颜色”，选择默认色会保留原有颜色。</li>
+          <li>PAC 脚本地址需自行托管且可被浏览器访问，离线或地址不可达时可能无法生效；编辑已有 PAC 情景模式可改地址与脚本，但远程脚本下载失败时保留旧副本。</li>
+          <li>已有非默认颜色的情景模式无法通过界面清回“无颜色”，选择默认色会保留原有颜色；虚拟代理未设颜色时界面显示继承目标色，但不会把继承色写回自身。</li>
           <li>历史配置中仅有按协议分设、没有主端点地址的固定代理，在界面保存时会补写主端点。</li>
-          <li>WebRTC 限制基于浏览器支持的策略改写，无法覆盖所有版本、所有网络环境下的地址泄露路径。</li>
-          <li>时区伪装按 UTC 偏移实现，不包含各地区夏令时的历史规则；个别日期边界可能与真实地区相差一小时。</li>
-          <li>语言伪装与 Accept-Language 修改在保存后需要刷新页面才能完全生效。</li>
-          <li>每站点位置只按站点匹配，不区分页面内 iframe 的加载来源，也无法为同一站点的不同路径设置不同位置。</li>
-          <li>位置与时区改写依赖内容脚本注入时机，极早期执行的页面脚本或部分 Worker 可能读到未改写的值。</li>
-          <li>不提供云同步与自动备份；迁移或清理浏览器前请手动导出备份文件并妥善保管。</li>
-          <li>调试日志只保存在本机，不自动上传、不自动轮转；主题与调试开关目前仅在选项页生效，弹出面板暂未共用。</li>
+          <li>时区伪装默认按 IANA 时区名与 Intl 改写页面内 Date / Intl 的显示与格式化；未开启引擎级时区时，网络层（HTTP Date 头、Cookie 过期时间）以及未经中继的 Worker 脚本仍使用浏览器真实时区。</li>
+          <li>「引擎级时区」依赖 Chrome debugger 权限与 CDP Emulation.setTimezoneOverride，只覆盖时区；附加调试器期间浏览器顶部会持续显示调试提示条，且无法附加到已被其他调试器占用的标签页（此时回退到注入层时区）。</li>
+          <li>语言伪装的 <code>match</code> 模式按伪时区推导页面内 <code>navigator.language</code> 与 Intl；只有 <code>custom</code> 模式才通过 declarativeNetRequest 规则改写 Accept-Language 请求头，<code>match</code> 模式下逐站点请求头改写不在 DNR 能力内。</li>
+          <li>Accept-Language 请求头改写只作用于本扩展声明可拦截的请求类型与 http/https 站点；已打开页面需刷新后页面内 JS 语言值才更新。</li>
+          <li>每站点位置按最具体的站点模式匹配（<code>=host</code> 优先于域名与通配符），不区分同一站点内不同路径；子框架由内容脚本按顶层站点配置统一下发。</li>
+          <li>位置随机化只在节拍到点（每次会话 / 每小时 / 每天）或重新保存配置时换点；页面初次注入后坐标在节拍内保持稳定，不会每秒抖动，已打开的标签页依赖后台广播刷新。</li>
+          <li>精度随机化与 WebRTC 策略属于降低指纹熵的措施，不是匿名保证；WebRTC 设为「仅中继」且没有可用 TURN 服务器时，WebRTC 将不可用。</li>
+          <li>URL Worker 伪装依赖在 Worker 创建时同步拉取源码并包装；开启引擎级时区后由浏览器进程统一时区，未开启时跨域或动态生成的 Worker 可能回退到原生实现并读到真实时区。</li>
+          <li>站点组（<code>geosite:</code>）与外链列表（<code>list:https://…</code>）需要联网按需下载；离线或上游不可达时使用旧副本，首次使用则无法匹配并保持原行为。<code>geosite:</code> 组名在本地目录不存在时界面会给出警告。</li>
+          <li>配置同步（Gist / WebDAV / 内置 storage.sync）需要你自备凭据或登录浏览器账号；内置 storage.sync 仍通过 Gist 后端传输，仅额外用浏览器账号同步连接配置，离线或冲突时保留本机配置。调试日志只保存在本机，不自动上传、不自动轮转。</li>
         </ol>
       </div>
     </section>

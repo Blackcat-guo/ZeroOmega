@@ -50,7 +50,8 @@
     "contextMenus",
     "webRequestAuthProvider",
     "declarativeNetRequest",
-    "debugger"
+    "debugger",
+    "privacy"
   ],
   "optional_permissions": [
     "webNavigation",
@@ -66,6 +67,7 @@
       ],
       "js": [
         "geospoof-locale-map.js",
+        "geospoof-tokens.js",
         "geospoof-content.js"
       ],
       "run_at": "document_start",

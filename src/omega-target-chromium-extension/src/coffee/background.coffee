@@ -250,6 +250,24 @@ zeroBackground = (zeroStorage, opts) ->
   indicator = new OmegaTargetCurrent.ActionIndicator(chrome.action)
   options._indicator = indicator
 
+  # T11（GEO F1）：已打开标签页热更新广播器（geo_fanout.js，由 x-background.js 先加载）。
+  # 配置变化 / 精度闹钟到点后把三键快照推给全部 http(s) 标签页；无接收端只记日志。
+  geoFanout = null
+  try
+    if globalThis.zeroGeoFanout?.createFanout?
+      geoFanout = globalThis.zeroGeoFanout.createFanout(chrome, Log)
+  catch e
+    geoFanout = null
+    Log.error('geoFanout init ==>', e)
+  notifyGeoSpoofTabs = ->
+    return unless geoFanout?
+    try
+      promise = geoFanout.notify?()
+      promise?.catch?((err) -> Log.error('geoSpoof fanout ==>', err))
+    catch e
+      Log.error('geoSpoof fanout ==>', e)
+    return
+
   # P2-GEO-01：引擎级时区控制器。构造时即注册 webNavigation/tabs/debugger 监听，
   # 这样 Service Worker 被早导航事件唤醒时也能尽早 attach；实际启用由配置决定（默认关）。
   geoDebugger = null
@@ -279,25 +297,38 @@ zeroBackground = (zeroStorage, opts) ->
         {
           gistId, gistToken, lastGistCommit, syncUsername, syncBackendType
         } = builtInSyncConfig
-        stateUpdate = {gistId, gistToken}
+        backendType = syncBackendType or 'gist'
+        # T11：只写入远端实际给出的字段，避免 undefined 覆盖本地已有 State。
+        stateUpdate = {}
+        stateUpdate.gistId = gistId if gistId?
+        stateUpdate.gistToken = gistToken if gistToken?
         stateUpdate.syncUsername = syncUsername if syncUsername?
         stateUpdate.syncBackendType = syncBackendType if syncBackendType?
-        state.set(stateUpdate)
+        state.set(stateUpdate) if Object.keys(stateUpdate).length > 0
         if sync.enabled
           console.log('check gist change', lastGistCommit)
-          sync.init({
-            gistId, gistToken, username: syncUsername, syncBackendType
-          })
-          state.get({
-            'lastGistCommit': ''
-          }).then((syncConfig) ->
-            if syncConfig.lastGistCommit isnt lastGistCommit
-              console.log(
-                'no match last gist commit, will check change',
-                syncConfig.lastGistCommit
-              )
-              sync.checkChange()
-          )
+          initPromise = null
+          try
+            initPromise = sync.init({
+              gistId, gistToken, username: syncUsername, syncBackendType: backendType
+            })
+          catch err
+            Log.error('builtInSync checkChange ==>', err)
+          if initPromise?.then?
+            initPromise.then( ->
+              state.get({
+                'lastGistCommit': ''
+              }).then((syncConfig) ->
+                if syncConfig.lastGistCommit isnt lastGistCommit
+                  console.log(
+                    'no match last gist commit, will check change',
+                    syncConfig.lastGistCommit
+                  )
+                  sync.checkChange()
+              ).catch (err) ->
+                Log.error('builtInSync state read ==>', err)
+            ).catch (err) ->
+              Log.error('builtInSync checkChange ==>', err)
         else
           # try to enable sync
           state.get({
@@ -309,16 +340,27 @@ zeroBackground = (zeroStorage, opts) ->
               state.set({
                 syncOptions: 'conflict'
               }).then( ->
-                options.setOptionsSync(true, {
-                  gistId,
-                  gistToken,
-                  username: syncUsername,
-                  syncBackendType,
-                  useBuiltInSync: true,
-                  force: true
-                })
-              )
-          )
+                try
+                  p = options.setOptionsSync(true, {
+                    gistId,
+                    gistToken,
+                    username: syncUsername,
+                    syncBackendType: backendType,
+                    useBuiltInSync: true,
+                    force: true
+                  })
+                catch err
+                  Log.error('builtInSync enable ==>', err)
+                  return
+                if p?.catch?
+                  # T11：内置同步配置到达但恢复失败（网络/凭据/远端冲突）时不吞错，
+                  # 记日志并保持 conflict 状态，等待下次配置到达或用户在界面重试。
+                  p.catch (err) ->
+                    Log.error('builtInSync enable ==>', err)
+              ).catch (err) ->
+                Log.error('builtInSync state ==>', err)
+          ).catch (err) ->
+            Log.error('builtInSync state read ==>', err)
   tabs = new OmegaTargetCurrent.ChromeTabs(actionForUrl, indicator)
   tabs.watch()
   try
@@ -327,6 +369,11 @@ zeroBackground = (zeroStorage, opts) ->
     Log.error('indicator hydrate ==>', e)
   chrome.tabs.onRemoved?.addListener (tabId) ->
     indicator.removeTab(tabId)
+    # T11：tab 关闭时移除其 match 模式的 Accept-Language session 规则。
+    try
+      clearAcceptLanguageForTab(tabId)
+    catch e
+      Log.error('tabs.onRemoved cleanup ==>', e)
 
   options._inspect = new OmegaTargetCurrent.Inspect (url, tab) ->
     if url == tab.url
@@ -456,6 +503,18 @@ zeroBackground = (zeroStorage, opts) ->
         encoded.code = obj.code
       if obj.ownerId?
         encoded.ownerId = obj.ownerId
+      # T11（zo-api 规则集导入）：严格模式的逐行错误 errors 与参数 args 原样透传给 UI，
+      # 否则解码后只剩 message，导入界面无法按行定位。只保留可 JSON 化的安全字段。
+      if Array.isArray(obj.args)
+        encoded.args = for arg in obj.args
+          if arg is null or typeof arg in ['string', 'number', 'boolean'] then arg
+          else String(arg)
+      if Array.isArray(obj.errors)
+        encoded.errors = for item in obj.errors when item? and typeof item == 'object'
+          out = {}
+          for key in ['line', 'reason', 'code', 'message', 'source']
+            out[key] = item[key] if item[key]?
+          out
       encoded
     else
       obj
@@ -480,7 +539,8 @@ zeroBackground = (zeroStorage, opts) ->
       options._syncWatchStop?()
       Promise.all([
         chrome.storage.sync.clear(),
-        chrome.storage.local.clear()
+        chrome.storage.local.clear(),
+        clearAllAcceptLanguageTabs()
       ])
   # Accept-Language 只能由网络层改写，页面脚本改不了。
   # MV3 用 declarativeNetRequest 的动态规则实现，规则 id 固定便于覆盖。
@@ -519,88 +579,120 @@ zeroBackground = (zeroStorage, opts) ->
       Log.error('setAcceptLanguage ==>', err)
     )
 
+  # T11（GEO 5.4 / G6）：match 模式下内容脚本按站点最终 cfg 算出 Accept-Language，
+  # 经 geoSpoofInjected 回执的可选字段 acceptLanguage:{mode,locale,value} 上报；后台用
+  # declarativeNetRequest 的 **session rules** 按 tab 下发请求头（不动 custom 模式的全局
+  # 动态规则 9001）。规则 id = 10000 + tabId，只能命中该 tab；切离 match、回执不带值或
+  # tab 关闭时移除。API 不可用（旧内核/权限被撤）时静默降级为不改写请求头。
+  acceptLanguageSessionTabs = {}
+  acceptLanguageSessionRuleId = (tabId) ->
+    if globalThis.zeroGeoFanout?.acceptLanguageSessionRuleId?
+      return globalThis.zeroGeoFanout.acceptLanguageSessionRuleId(tabId)
+    10000 + ((Number(tabId) % 40000 + 40000) % 40000)
+  clearAcceptLanguageForTab = (tabId) ->
+    unless tabId? and acceptLanguageSessionTabs[tabId]
+      return Promise.resolve()
+    delete acceptLanguageSessionTabs[tabId]
+    return Promise.resolve() unless chrome?.declarativeNetRequest?.updateSessionRules?
+    try
+      ret = chrome.declarativeNetRequest.updateSessionRules(
+        removeRuleIds: [acceptLanguageSessionRuleId(tabId)])
+      return Promise.resolve(ret).catch(->) if ret?.then?
+    catch e
+      Log.error('acceptLanguage tab rule clear ==>', e)
+    Promise.resolve()
+  clearAllAcceptLanguageTabs = ->
+    ids = Object.keys(acceptLanguageSessionTabs)
+    return Promise.resolve() unless ids.length > 0
+    for id in ids
+      delete acceptLanguageSessionTabs[id]
+    return Promise.resolve() unless chrome?.declarativeNetRequest?.updateSessionRules?
+    try
+      ret = chrome.declarativeNetRequest.updateSessionRules(
+        removeRuleIds: (acceptLanguageSessionRuleId(id) for id in ids))
+      return Promise.resolve(ret).catch(->) if ret?.then?
+    catch e
+      Log.error('acceptLanguage tab rules clear ==>', e)
+    Promise.resolve()
+  setAcceptLanguageForTab = (tabId, decision) ->
+    return Promise.resolve() unless tabId? and chrome?.declarativeNetRequest?.updateSessionRules?
+    rule = null
+    try
+      if globalThis.zeroGeoFanout?.buildAcceptLanguageSessionRule?
+        rule = globalThis.zeroGeoFanout.buildAcceptLanguageSessionRule(tabId, decision)
+    catch e
+      Log.error('setAcceptLanguage tab rule build ==>', e)
+      rule = null
+    unless rule?
+      return clearAcceptLanguageForTab(tabId)
+    ruleId = rule.id
+    try
+      ret = chrome.declarativeNetRequest.updateSessionRules(
+        removeRuleIds: [ruleId]
+        addRules: [rule])
+      acceptLanguageSessionTabs[tabId] = true
+      if ret?.then?
+        return Promise.resolve(ret).catch((err) ->
+          delete acceptLanguageSessionTabs[tabId]
+          Log.error('setAcceptLanguage tab ==>', err)
+        )
+    catch e
+      Log.error('setAcceptLanguage tab ==>', e)
+    Promise.resolve()
+
   # 配置可能来自选项页、导入或另一标签页，统一在后台跟随存储变化下发，
   # 避免每个页面都发一条消息、也避免漏掉非选项页的改动。
   options.ready.then ->
     applyAcceptLanguage = (cfg) ->
-      # P3-GEO-09：只有 custom 模式才改写请求头；match 模式的语言是逐站点推断的，请求头层按浏览器默认。
+      # P3-GEO-09：custom 模式由全局动态规则（9001）改写；match 模式的语言逐站点推断，
+      # 由内容脚本回执带 acceptLanguage 后按 tab 下发 session 规则；离开 match 时清理之。
       mode = if cfg and cfg.localeMode in ['off', 'match', 'custom'] then cfg.localeMode else (if cfg and cfg.localeEnabled then 'custom' else 'off')
       setAcceptLanguage(
         enabled: !!(mode is 'custom' and cfg.localeEnabled and cfg.locale)
         locale: if cfg then cfg.locale else ''
       )
+      clearAllAcceptLanguageTabs() if mode isnt 'match'
     applyAcceptLanguage(options.getAll()['signalSpoof'])
     options.watch (changes) ->
       return unless changes and changes['signalSpoof']
       applyAcceptLanguage(changes['signalSpoof'])
+      # T11：signalSpoof（语言/WebRTC/反指纹）变化同样推给已打开页面重算配置。
+      notifyGeoSpoofTabs()
 
   # P1-X01：GeoSpoof 配置从选项页 / 导入 / 其它标签页改动时同步到协调器，
   # 由它统一决定 badge 背景色与 title 状态行（总关时不接管颜色）。
   options.ready.then ->
-    # P3-GEO-01：session 档位需要跨页面/跨 SW 重启稳定的会话种子：
-    # storage.session 在浏览器会话内持久，镜像到 local 供 content script 同步读取。
-    precisionSyncSession = ->
-      P = globalThis.GeoSpoofPrecision
-      return unless P?.SESSION_CACHE_KEY? and chrome.storage?.local?.set?
-      apply = (sid) ->
-        try
-          chrome.storage.local.set
-            geoSpoofPrecision:
-              sessionId: String(sid)
-              updatedAt: Date.now()
-        catch e
-          Log.error('precision session mirror ==>', e)
-      sessionStorage = chrome.storage?.session
-      unless sessionStorage?.get? and sessionStorage?.set?
-        apply(Math.floor(Math.random() * 4294967294) + 1)
-        return
-      try
-        sessionStorage.get P.SESSION_CACHE_KEY, (items) ->
-          return if chrome.runtime?.lastError
-          sid = if items then items[P.SESSION_CACHE_KEY] else null
-          if sid? and isFinite(Number(sid)) and Number(sid) > 0
-            apply(Number(sid))
-            return
-          fresh = Math.floor(Math.random() * 4294967294) + 1
-          payload = {}
-          payload[P.SESSION_CACHE_KEY] = fresh
-          try
-            sessionStorage.set payload, -> apply(fresh)
-          catch e
-            Log.error('precision session set ==>', e)
-        return
-      catch e
-        Log.error('precision session get ==>', e)
+    # T11（GEO F1/F2）：一次性精度节拍钟与 session 镜像委托给 geo_fanout.js
+    # （PrecisionCadence，由 x-background.js 先加载）；hour/day 仅用一次性
+    # chrome.alarms，到点推进镜像/重设下一次边界后经回调广播（无 setInterval）。
+    precisionCadence = null
+    try
+      if globalThis.zeroGeoFanout?.createPrecisionCadence?
+        precisionCadence = globalThis.zeroGeoFanout.createPrecisionCadence(
+          chrome
+          (-> if options?.getGeoSpoofConfig? then options.getGeoSpoofConfig() else null)
+          Log)
+    catch e
+      precisionCadence = null
+      Log.error('precision cadence init ==>', e)
 
-    # P3-GEO-01：hour/day 档位只用一次性 chrome.alarms（SW 无常驻定时器，禁止 setInterval）。
     applyPrecisionCadence = ->
-      P = globalThis.GeoSpoofPrecision
-      cfg = null
-      try
-        cfg = if options.getGeoSpoofConfig? then options.getGeoSpoofConfig() else null
-      catch e
-        cfg = null
-      if cfg?.enabled is true
-        precisionSyncSession()
-      return unless chrome.alarms?
-      try
-        chrome.alarms.clear 'precision-rollover'
-      catch e
-        Log.error('precision alarm clear ==>', e)
-      return unless P? and cfg? and cfg.enabled is true
-      loc = cfg.locationPrecision
-      return unless loc? and loc.mode is 'approximate'
-      cadence = P.normalizeCadence(cfg.precisionCadence)
-      return unless cadence is 'hour' or cadence is 'day'
-      now = Date.now()
-      seed = (Number(cfg.precisionSeed) or 0) >>> 0
-      nextAt = P.nextRolloverAt(seed, cadence, now)
-      return unless isFinite(nextAt)
-      whenMs = Math.max(nextAt, now + 1000)
-      try
-        chrome.alarms.create 'precision-rollover', {when: whenMs}
-      catch e
-        Log.error('precision alarm create ==>', e)
+      return unless precisionCadence?
+      precisionCadence.apply(notifyGeoSpoofTabs)
+
+    # T11（GEO 7.1）：WebRTC 网络层防泄漏（chrome.privacy.network.webRTCIPHandlingPolicy）
+    # 委托给 geo_fanout.js 的 WebRtcPrivacyPolicy：总开关与 webrtcEnabled 同时为真时设为
+    # disable_non_proxied_udp，否则 clear 还原；权限被策略移除/API 不可用时静默降级。
+    webrtcPolicy = null
+    try
+      if globalThis.zeroGeoFanout?.createWebRtcPrivacy?
+        webrtcPolicy = globalThis.zeroGeoFanout.createWebRtcPrivacy(chrome, Log)
+    catch e
+      webrtcPolicy = null
+      Log.error('webrtc privacy init ==>', e)
+    applyWebRtcPrivacy = (cfg) ->
+      return unless webrtcPolicy?
+      webrtcPolicy.apply(cfg)
 
     applyGeoConfig = ->
       cfg = null
@@ -614,9 +706,17 @@ zeroBackground = (zeroStorage, opts) ->
       catch e
         Log.error('geo_debugger apply ==>', e)
       try
+        applyWebRtcPrivacy(cfg)
+      catch e
+        Log.error('webrtc privacy apply ==>', e)
+      try
         applyPrecisionCadence()
       catch e
         Log.error('precision cadence apply ==>', e)
+      # T11（GEO F1）：把最新三键快照广播给已打开的 http(s) 标签页；内容脚本重算配置
+      # 并 dispatch geospoof:config（不重新注入）。精度镜像写完后由 applyPrecisionCadence
+      # 回调再次触发（携带新的 updatedAt）；配置保存路径存储已落盘，避免内存镜像竞态。
+      notifyGeoSpoofTabs()
     applyGeoConfig()
     options.watch (changes) ->
       return unless changes
@@ -626,6 +726,9 @@ zeroBackground = (zeroStorage, opts) ->
       chrome.alarms.onAlarm.addListener (alarm) ->
         return unless alarm and alarm.name is 'precision-rollover'
         try
+          # 到点：推进 session 镜像、重设下一次一次性闹钟并广播（页面按新时间桶取新 seed）。
+          if precisionCadence?.handleAlarm?(alarm, notifyGeoSpoofTabs)
+            return
           applyPrecisionCadence()
         catch e
           Log.error('precision alarm handler ==>', e)
@@ -695,14 +798,25 @@ zeroBackground = (zeroStorage, opts) ->
     # P1-X01：内容脚本注入成功回执（每 frame 一次，按 tabId 去重由协调器负责）。
     if request.method == 'geoSpoofInjected'
       tabId = sender?.tab?.id
+      # T11：热更新后的 language 通知（update:true）只同步/移除该 tab 的会话规则，
+      # 不算新注入、不触发 markInjected（badge「已注入」语义只由首次回执决定）。
+      isUpdate = request.update is true
       if tabId?
-        try
-          indicator.markInjected(tabId, {
-            label: request.label
-            siteLocationId: request.siteLocationId
-          })
-        catch e
-          Log.error('geoSpoofInjected ==>', e)
+        unless isUpdate
+          try
+            indicator.markInjected(tabId, {
+              label: request.label
+              siteLocationId: request.siteLocationId
+            })
+          catch e
+            Log.error('geoSpoofInjected ==>', e)
+        # T11（GEO 5.4/G6）：match 模式逐站点语言由内容脚本按最终 cfg 计算并随回执上报；
+        # 后台只为该 tab 写/清 Accept-Language 的 session 规则（见 setAcceptLanguageForTab）。
+        if Object::hasOwnProperty.call(request, 'acceptLanguage')
+          try
+            setAcceptLanguageForTab(tabId, request.acceptLanguage)
+          catch e
+            Log.error('geoSpoofInjected acceptLanguage ==>', e)
       return if request.noReply
       try respond(result: true)
       return

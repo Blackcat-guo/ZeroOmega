@@ -599,34 +599,45 @@ describe('P2-GEO-04 Nominatim 城市搜索', function () {
       [
         'nominatim.openstreetmap.org',
         'cdn.geospoof.com/geo-tz/',
-        'cdn.geospoof.com/site-groups/',
+        'blackcat-guo.github.io/ZeroOmega/site-groups/v1/latest.json',
         'checkip.amazonaws.com',
         'www.cloudflare.com/cdn-cgi/trace',
         'whatismyip.akamai.com',
         'api.ipify.org',
         'get.geojs.io',
-        'free.freeipapi.com',
+        'freeipapi.com',
         'reallyfreegeoip.org',
         'ipinfo.io',
+        'api.github.com',
+        'storage.sync',
         'list link'
       ].forEach((host) => expect(outbound, host).to.contain(host));
       expect(outbound).to.contain('Nominatim');
-      expect(outbound).to.contain('已启用');
-      expect(outbound).to.contain('未启用');
+      // B3：逐项真实状态 —— 按需启用 / 默认关闭 / 未使用。
+      expect(outbound).to.contain('按需启用');
+      expect(outbound).to.contain('默认关闭');
+      expect(outbound).to.contain('未使用');
     });
 
-    it('外发清单：Nominatim 为已启用，其余未实现项均标未启用', () => {
+    it('外发清单：8 项逐项标明状态；Nominatim/站点组/外链为按需启用，geo-tz 未使用，VPN 同步默认关闭', () => {
       const items = Array.from(doc.querySelectorAll('#about-outbound-list li')).map((li) => li.textContent);
-      expect(items.length).to.equal(6);
+      expect(items.length).to.equal(8);
       expect(items[0]).to.contain('Nominatim');
-      expect(items[0]).to.contain('已启用');
-      expect(items[0]).to.not.contain('未启用');
-      items.slice(1).forEach((item) => {
-        expect(item).to.contain('未启用');
+      expect(items[0]).to.contain('按需启用');
+      expect(items[0]).to.not.contain('未使用');
+      expect(items[1]).to.contain('geo-tz');
+      expect(items[1]).to.contain('未使用');
+      expect(items[1]).to.not.contain('按需启用');
+      expect(items[2]).to.contain('site groups');
+      expect(items[2]).to.contain('按需启用');
+      expect(items[4]).to.contain('默认关闭');
+      expect(items[5]).to.contain('默认关闭');
+      items.forEach((item) => {
+        expect(item).to.match(/按需启用|默认关闭|未使用/);
       });
     });
 
-    it('#pane-about 含五条隐私边界文案（#about-privacy-boundaries）及原五条能力边界', () => {
+    it('#pane-about 含五条隐私边界文案（#about-privacy-boundaries）及六条能力边界', () => {
       const privacy = doc.querySelectorAll('#about-privacy-boundaries li');
       expect(privacy.length).to.equal(5);
       const joined = Array.from(privacy).map((li) => li.textContent).join('\n');
@@ -634,7 +645,15 @@ describe('P2-GEO-04 Nominatim 城市搜索', function () {
         expect(joined).to.contain(phrase);
       });
       expect(doc.getElementById('about-privacy').textContent).to.contain('隐私边界');
-      expect(doc.querySelectorAll('#about-boundaries li').length).to.equal(5);
+      expect(doc.querySelectorAll('#about-boundaries li').length).to.equal(6);
+      const boundaries = doc.getElementById('about-boundaries').textContent;
+      expect(boundaries).to.contain('debugger');
+      expect(boundaries).to.contain('Emulation.setTimezoneOverride');
+      expect(boundaries).to.not.contain('当前 P1 版本不申请这些权限');
+      const limitations = doc.getElementById('about-limitations').textContent;
+      expect(limitations).to.contain('URL Worker');
+      expect(limitations).to.contain('WebRTC');
+      expect(limitations).to.contain('位置随机化只在节拍到点');
     });
 
     it('验证伪装与帮助外链：指向本仓库、target=_blank、rel 含 noopener，且不引用上游产品域名', () => {
