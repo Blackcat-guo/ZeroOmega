@@ -789,7 +789,10 @@ class Options
       #@sync.requestPush(@_options) if @sync?.enabled
 
       @_state.get({'firstRun': ''}).then ({firstRun}) =>
-        @onFirstRun(firstRun) if firstRun
+        if firstRun
+          @onFirstRun(firstRun)
+          # 首次运行标记必须消费掉：否则每次浏览器启动、Service Worker 重启都会再次打开选项页。
+          @_state.set({'firstRun': ''})
 
       if @_options['-downloadInterval'] > 0
         @updateProfile()
@@ -3658,6 +3661,16 @@ class Options
     if hasDefaultTarget and not OmegaPac.Profiles.byName(defaultTarget, @_options)
       throw makeCodedError('RULE_UNKNOWN_TARGET',
         "目标代理不存在：#{defaultTarget}", [defaultTarget])
+    # AutoProxy/GFWList 的 @@ 例外默认落到 exceptionTarget（未指定时与 defaultTarget
+    # 相同，保持旧行为）；从 URL 导入时由 importRulesFromUrl 传 profile 的默认代理。
+    hasExceptionTarget = opts.exceptionTarget? and String(opts.exceptionTarget).trim() != ''
+    exceptionTarget = if hasExceptionTarget
+      String(opts.exceptionTarget).trim()
+    else
+      defaultTarget
+    if hasExceptionTarget and not OmegaPac.Profiles.byName(exceptionTarget, @_options)
+      throw makeCodedError('RULE_UNKNOWN_TARGET',
+        "目标代理不存在：#{exceptionTarget}", [exceptionTarget])
 
     validateTarget = (target) => !!OmegaPac.Profiles.byName(target, @_options)
     validateRule = (rule) =>
@@ -3667,6 +3680,7 @@ class Options
       parsed = RuleImport.parseRules(opts.text, {
         format: opts.format ? 'auto'
         defaultTarget: defaultTarget
+        exceptionTarget: exceptionTarget
         limits: opts.limits
         validateTarget: validateTarget
         validateRule: validateRule
@@ -3749,6 +3763,11 @@ class Options
       format: parsed.format
       profileName: profile.name
       revision: profile.revision
+      # 解析阶段统计：total=源规则候选数，parsed=成功转换为 Condition 的规则数，
+      # unexpressible=源格式无法表达/非法而被逐条报告的规则数（不静默丢弃）。
+      total: parsed.stats.total
+      parsed: parsed.stats.accepted
+      unexpressible: parsed.stats.skipped
 
     # merge 且没有任何新规则：不写存储、不推进 revision、不触发重算。
     if mode == 'merge' and addedRules.length == 0
@@ -3776,6 +3795,125 @@ class Options
     @_setOptions(changes).then =>
       result.revision = updated.revision
       result
+
+  ###*
+  # 从 https 仓库地址导入规则集（如 jsDelivr 上的 gfwlist.txt）。
+  # 仅允许 https；GET、credentials omit、手动跟随重定向（≤5 跳，且不向非 https
+  # 转发）、总超时 15s、正文 ≤10MiB。内容自动识别：
+  #   GFWList Base64（解码后为 [AutoProxy] 头）→ 解码并按 AutoProxy 转换；
+  #   明文 AutoProxy → HostWildcard / UrlWildcard / UrlRegex / Keyword 规则；
+  #   Switchy 文本 / Omega JSON → 原样交给 importSwitchRules 的解析器。
+  # 转换后的规则与引用校验完全复用 _importSwitchRulesImpl（原子写入、revision 递增）。
+  # 默认容错：无法表达的源规则逐条记入 errors，并汇总到 skipped/unexpressible；
+  # 传 strict:true 则沿用严格模式整批拒绝。@@ 例外默认指向 profile 的默认代理
+  # （可用 exceptionTarget 覆盖），普通规则指向 opts.defaultTarget，未指定时回落
+  # profile.defaultProfileName。
+  # @param {String} profileName 目标 SwitchProfile。
+  # @param {String} url https:// 规则集地址。
+  # @param {Object} [opts] mode/defaultTarget/exceptionTarget/strict/onInvalid/onError/
+  #   limits，以及 fetchImpl/timeoutMs/maxBytes/maxRedirects（测试可注入）。
+  # @returns {Promise<{added, skipped, duplicates, errors, total, parsed,
+  #   unexpressible, mode, format, sourceFormat, decoded, encoding, url,
+  #   requestedUrl, redirects, bytes, defaultTarget, exceptionTarget?, ...}>}
+  #   失败时 reject 带 code/name 的 Error：INVALID_URL / UNSUPPORTED_PROTOCOL /
+  #   TOO_MANY_REDIRECTS / REDIRECT_ERROR / TIMEOUT / TOO_LARGE / HTTP_ERROR /
+  #   NETWORK / EMPTY / PARSE_ERROR（causeCode 保留原始解析错误码），以及
+  #   UNKNOWN_PROFILE / NOT_SWITCH_PROFILE / RULE_UNKNOWN_TARGET 等引用错误。
+  ###
+  importRulesFromUrl: (profileName, url, opts = {}) ->
+    @log.method('Options#importRulesFromUrl', this, arguments)
+    try
+      @_importRulesFromUrlImpl(profileName, url, opts)
+    catch e
+      Promise.reject(e)
+
+  _importRulesFromUrlImpl: (profileName, url, opts = {}) ->
+    opts = {} unless opts? and typeof opts == 'object'
+    profile = OmegaPac.Profiles.byName(profileName, @_options)
+    unless profile
+      throw makeCodedError('UNKNOWN_PROFILE',
+        "Profile #{profileName} does not exist!", [profileName])
+    unless profile.profileType == 'SwitchProfile' and Array.isArray(profile.rules)
+      throw makeCodedError('NOT_SWITCH_PROFILE',
+        "不是 SwitchProfile：#{profileName}", [profileName])
+
+    fetchOpts = {}
+    for key in ['fetchImpl', 'fetch', 'timeoutMs', 'maxBytes', 'maxRedirects',
+        'AbortController']
+      fetchOpts[key] = opts[key] if opts[key]?
+
+    RuleImport.fetchRuleText(url, fetchOpts).then((fetched) =>
+      classified = RuleImport.classifyRuleContent(fetched.text)
+      profileDefault = String(profile.defaultProfileName ? '')
+      defaultTarget = if opts.defaultTarget? and \
+          String(opts.defaultTarget).trim() != ''
+        String(opts.defaultTarget).trim()
+      else
+        profileDefault
+      # AutoProxy/GFWList 的 @@ 例外：显式 exceptionTarget > profile 默认代理；
+      # profile 没有默认代理时回落到 defaultTarget（与旧 importSwitchRules 一致）。
+      exceptionTarget = null
+      if classified.format == 'autoproxy'
+        exceptionTarget = if opts.exceptionTarget? and \
+            String(opts.exceptionTarget).trim() != ''
+          String(opts.exceptionTarget).trim()
+        else
+          profileDefault
+        exceptionTarget = defaultTarget if exceptionTarget == ''
+      limits = {}
+      if opts.limits? and typeof opts.limits == 'object'
+        for own k, v of opts.limits
+          limits[k] = v
+      limits.maxRules ?= RuleImport.URL_MAX_RULES
+      limits.maxTextLength ?= RuleImport.MAX_DOWNLOAD_BYTES
+      payload =
+        text: classified.text
+        format: classified.format
+        mode: if opts.mode? then opts.mode else 'replace'
+        limits: limits
+      payload.defaultTarget = defaultTarget if opts.defaultTarget?
+      payload.exceptionTarget = exceptionTarget if exceptionTarget?
+      # URL 导入默认容错：远端列表常含本扩展无法表达的规则，逐条报告而不是整批失败。
+      # 调用方显式指定 strict/onInvalid/onError 时沿用 importSwitchRules 的原有语义。
+      if opts.strict?
+        payload.strict = opts.strict
+      else unless opts.onInvalid? or opts.onError?
+        payload.strict = false
+      payload.onInvalid = opts.onInvalid if opts.onInvalid?
+      payload.onError = opts.onError if opts.onError?
+
+      @_importSwitchRulesImpl(profileName, payload).then((result) =>
+        result.url = fetched.url
+        result.requestedUrl = fetched.requestedUrl
+        result.redirects = fetched.redirects
+        result.bytes = fetched.bytes
+        result.contentType = fetched.contentType
+        result.decoded = classified.decoded
+        result.encoding = classified.encoding
+        result.sourceFormat = classified.sourceFormat
+        result.defaultTarget = defaultTarget
+        result.exceptionTarget = exceptionTarget if exceptionTarget?
+        result
+      )
+    ).then(null, (err) =>
+      throw @_normalizeRuleUrlImportError(err)
+    )
+
+  # 下载/内容识别错误（INVALID_URL…PARSE_ERROR）原样透传；importSwitchRules 的
+  # 解析类 RULE_* 错误统一映射为 PARSE_ERROR（causeCode 保留细节，errors/line 保留），
+  # 引用校验错误 RULE_UNKNOWN_TARGET 等保持原码。
+  _normalizeRuleUrlImportError: (err) ->
+    return err unless err? and typeof err.code == 'string'
+    code = err.code
+    return err unless code.indexOf('RULE_') == 0
+    return err if code == 'RULE_UNKNOWN_TARGET'
+    mapped = if code == 'RULE_EMPTY' then 'EMPTY' else 'PARSE_ERROR'
+    wrapped = makeCodedError(mapped, err.message, [code])
+    wrapped.causeCode = code
+    wrapped.cause = err
+    for key in ['line', 'reason', 'errors']
+      wrapped[key] = err[key] if err[key]?
+    wrapped
 
   ###*
   # 把 SwitchProfile 的当前规则导出为可再次导入的文本。

@@ -1,4 +1,4 @@
-# 站点代理白名单（ZeroOmega 二创，Firefox 优先）实施计划
+# 站点代理白名单实施计划（OmegaGeo，Firefox 优先；基于 ZeroOmega 二创）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

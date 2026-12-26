@@ -58,7 +58,7 @@ for (const [size, iconPath] of Object.entries(manifest.icons || {})) {
 
 const permissions = manifest.permissions || [];
 const requiredPermissions = TARGET === 'chrome'
-  ? ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestAuthProvider', 'declarativeNetRequest', 'debugger']
+  ? ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestAuthProvider', 'declarativeNetRequest']
   : ['proxy', 'tabs', 'storage', 'webRequest', 'webRequestBlocking'];
 for (const permission of requiredPermissions) {
   check(permissions.includes(permission), 'permission present: ' + permission);
@@ -68,11 +68,9 @@ check((manifest.host_permissions || []).includes('<all_urls>'), 'host permission
 if (TARGET === 'chrome') {
   check(!manifest.browser_specific_settings, 'chrome manifest has no browser_specific_settings');
   check(manifest.background && manifest.background.type === 'module', 'chrome background is a module service worker');
-  // P2-GEO-01：debugger 为必选权限（Chrome 不允许 optional debugger）；webNavigation 仅在用户开启引擎级时区时按需申请。
-  check(Array.isArray(manifest.optional_permissions) && manifest.optional_permissions.includes('webNavigation'),
-    'optional permission present: webNavigation');
-  check(exists('js/geo_debugger.js'), 'geo debugger script emitted');
-  check(permissions.includes('debugger'), 'permission present: debugger');
+  // v2：chrome.debugger / webNavigation 已随引擎级时区一起移除，不再申请任何调试或导航监听权限。
+  check(!permissions.includes('debugger'), 'permission debugger removed');
+  check(!exists('js/geo_debugger.js'), 'geo debugger script not emitted');
   // P3-GEO-02：idle 为可选权限（仅活动触发 resync 需要；未授权降级为无活动触发）。
   check(Array.isArray(manifest.optional_permissions) && manifest.optional_permissions.includes('idle'),
     'optional permission present: idle');

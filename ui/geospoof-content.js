@@ -223,6 +223,15 @@
     return !!(cfg && (cfg.enabled === true || cfg.localeEnabled === true || cfg.webrtcEnabled === true));
   }
 
+  /* v2 性能：原始存储项是否可能激活（与 resolveConfigDetailed 的归一化口径一致，不读作用域/令牌）。
+     位置、语言、WebRTC 全关时最终 cfg 必为 null；内容脚本据此在 storage 回包后立即返回：
+     不解析顶层 URL、不发 geoSpoofTopUrl / geoSpoofResolveScope、不注入 relay/page。 */
+  function isRawActive(geo, signals) {
+    geo = geo && typeof geo === 'object' ? geo : {};
+    signals = signals && typeof signals === 'object' ? signals : {};
+    return geo.enabled === true || normalizeLocaleMode(signals) !== 'off' || signals.webrtcEnabled === true;
+  }
+
   /* ======================= 模式解析 / 编译（GEO §3.2） ======================= */
 
   function patternFail(reason) {
@@ -872,6 +881,8 @@
     }
     try {
       var pending = rt.sendMessage({ method: 'geoSpoofTopUrl' }, function (resp) {
+        // 读取 lastError 以消费通道关闭/无接收端，否则浏览器报 Unchecked runtime.lastError。
+        try { if (rt.lastError || (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError)) { finish(null); return; } } catch (e) {}
         finish(extractTopUrl(resp));
       });
       if (pending && typeof pending.then === 'function') {
@@ -890,6 +901,17 @@
     return null;
   }
 
+  /* 回执类消息是 fire-and-forget：回调里必须读取 lastError 消费通道关闭，
+     否则 Chrome 会在扩展错误页记录 Unchecked runtime.lastError。 */
+  function sendQuietMessage(rt, msg) {
+    try {
+      var p = rt.sendMessage(msg, function () {
+        try { if (rt.lastError) { /* consume */ } } catch (e) {}
+      });
+      if (p && typeof p.then === 'function') p.then(function () {}, function () {});
+    } catch (e) {}
+  }
+
   function sendInjected(rt, cfg, meta) {
     if (!rt || typeof rt.sendMessage !== 'function') return;
     var msg = { method: 'geoSpoofInjected', noReply: true };
@@ -906,10 +928,7 @@
         value: al.enabled ? al.value : ''
       };
     }
-    try {
-      var p = rt.sendMessage(msg);
-      if (p && typeof p.then === 'function') p.then(function () {}, function () {});
-    } catch (e) {}
+    sendQuietMessage(rt, msg);
   }
 
   /* 热更新（已注入文档）：只同步 Accept-Language 决策，不算作新注入；
@@ -924,13 +943,10 @@
       update: true,
       acceptLanguage: { mode: enabled ? 'match' : 'off', locale: enabled ? al.locale : '', value: enabled ? al.value : '' }
     };
-    try {
-      var p = rt.sendMessage(msg);
-      if (p && typeof p.then === 'function') p.then(function () {}, function () {});
-    } catch (e) {}
+    sendQuietMessage(rt, msg);
   }
 
-  /* P3-GEO-04：document_start 立刻给页面装 Worker relay（设置尚未从 storage 到达）。 */
+  /* P3-GEO-04：仅在原始配置可能激活时按需给页面装 Worker relay（v2 性能：关闭状态零主世界注入）。 */
   function injectWorkerRelay(rt) {
     try {
       if (!rt || typeof rt.getURL !== 'function') return false;
@@ -949,6 +965,8 @@
         try { if (s.parentNode && typeof s.parentNode.removeChild === 'function') s.parentNode.removeChild(s); } catch (e) {}
       };
       docEl.appendChild(s);
+      /* 幂等旗标同时写在文档根上，重复调用 injectWorkerRelay 不再追加第二份中继。 */
+      if (typeof docEl.setAttribute === 'function') docEl.setAttribute(flag, '1');
       return true;
     } catch (e) { return false; }
   }
@@ -1076,11 +1094,43 @@
     var seq = 0;
     var lastCfg = null;
     var updateSeen = false;
+    var relayRequested = false;
+
+    /* v2 性能：只有原始配置可能激活、且页面 Worker 伪装未被显式关闭时，才按需装主世界中继。
+       关闭状态不再向每个 frame 注入 geospoof-worker-relay.js（不改写主世界 Worker/URL）。 */
+    function ensureWorkerRelay(signals) {
+      if (relayRequested) return false;
+      if (signals && signals.workerEnabled === false) return false;
+      var ok = false;
+      try { ok = injectWorkerRelay(rt) === true; } catch (e) { ok = false; }
+      if (ok) relayRequested = true;
+      return ok;
+    }
+
+    /* 关闭 / 作用域外 / 受限页 / match 推不出语言：撤销可能存在的注入并清状态；
+       从未注入过时不触碰 DOM、不发消息。 */
+    function applyInactive(isUpdate) {
+      if (relayRequested) {
+        relayRequested = false;
+        try { abortWorkerRelay(); } catch (e) {}
+      }
+      var wasMatch = !!(lastCfg && lastCfg.localeMode === 'match');
+      try { deactivateAppliedConfig(); } catch (e) {}
+      lastCfg = null;
+      if (isUpdate && wasMatch) sendAcceptLanguageUpdate(rt, null);
+    }
 
     function applyItems(items, isUpdate) {
       var my = ++seq;
       var geo = (items && items.geoSpoof) || {};
       var signals = (items && items.signalSpoof) || {};
+      /* v2 性能快速路径：三项全关时最终 cfg 必为 null（resolveConfigDetailed 第一步）。
+         直接返回：跨源 frame 不再发 geoSpoofTopUrl，不解析令牌，不扫描作用域，不注入任何脚本。 */
+      if (!isRawActive(geo, signals)) {
+        applyInactive(isUpdate);
+        return;
+      }
+      ensureWorkerRelay(signals);
       resolveTopUrl(rt, window, location, function (topUrl) {
         if (my !== seq) return;
         var runtime = items && items.geoSpoofPrecision && typeof items.geoSpoofPrecision === 'object' ? items.geoSpoofPrecision : null;
@@ -1092,14 +1142,13 @@
           var cfg = detailed.cfg;
           var meta = { unknownTokens: uniqueStrings(detailed.unknownTokens) };
           if (!cfg) {
-            abortWorkerRelay();
-            var wasMatch = !!(lastCfg && lastCfg.localeMode === 'match');
-            deactivateAppliedConfig();
-            lastCfg = null;
-            if (isUpdate && wasMatch) sendAcceptLanguageUpdate(rt, null);
+            applyInactive(isUpdate);
             return;
           }
-          if (cfg.workerEnabled === false) abortWorkerRelay();
+          if (cfg.workerEnabled === false && relayRequested) {
+            relayRequested = false;
+            try { abortWorkerRelay(); } catch (e) {}
+          }
           var prevMatch = !!(lastCfg && lastCfg.localeMode === 'match');
           applyResolvedConfig(cfg, rt, meta);
           lastCfg = cfg;
@@ -1129,8 +1178,8 @@
       } catch (e) {}
     }
 
-    /* 在任何异步 storage 读取之前：先让页面世界的中继接住早创建的 inline Worker。 */
-    try { injectWorkerRelay(rt); } catch (e) {}
+    /* v2 性能：不再在 storage 读取前无条件注入 relay。配置到达并判定可能激活后，才在
+       applyItems 内按需注入 relay / 页面脚本；默认关闭时每帧只保留一次 storage.local.get。 */
 
     /* 直接读 chrome.storage.local：每个页面不再发一条消息，不会把 Service Worker
        反复唤醒。只有 storage 不可用时才回退到消息。 */
@@ -1153,6 +1202,7 @@
     if (typeof rt.sendMessage !== 'function') return;
     try {
       var pending = rt.sendMessage({ method: 'getSpoofConfig' }, function (resp) {
+        try { if (rt.lastError || (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError)) return; } catch (e) {}
         var data = resp && resp.result ? resp.result : resp;
         if (!data) return;
         if (updateSeen) return;
@@ -1167,6 +1217,7 @@
     normalizeLocaleMode: normalizeLocaleMode,
     resolveMatchLocale: resolveMatchLocale,
     isActive: isActive,
+    isRawActive: isRawActive,
     compilePattern: compilePattern,
     clearCompiledPatternCache: clearCompiledPatternCache,
     compiledPatternCache: compiledPatternCache,

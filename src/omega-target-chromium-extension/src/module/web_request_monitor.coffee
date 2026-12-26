@@ -89,7 +89,8 @@ module.exports = class WebRequestMonitor
       @_removeListener(chrome.tabs.onReplaced, tabHandlers.replaced)
       @_removeListener(chrome.tabs.onUpdated, tabHandlers.updated)
     if @timer?
-      clearInterval(@timer)
+      # 超时检查是一次性 setTimeout 链，不再使用常驻 setInterval。
+      clearTimeout(@timer)
       @timer = null
     @_callbacks = []
     @_tabCallbacks = []
@@ -106,9 +107,22 @@ module.exports = class WebRequestMonitor
     req._startTime = Date.now()
     @_requests[req.requestId] = req
     @_recentRequests.push(req)
-    @timer ?= setInterval(@_tick.bind(this), 1000)
+    @_armTimer()
     for callback in @_callbacks
       callback('start', req)
+
+  # 仅在有请求排队、且仍在监听时预约一次 1s 后的一次性检查。
+  # 之前用 setInterval：首个请求之后每秒唤醒 Service Worker，即使请求早已结束、
+  # 队列为空也永不停止；改成一次性链后，队列清空即不再有 pending timer。
+  _armTimer: ->
+    return if @timer?
+    return unless @watching
+    return unless @_recentRequests?.peek()?
+    @timer = setTimeout((=>
+      @timer = null
+      @_tick()
+    ), 1000)
+    return
 
   _tick: ->
     now = Date.now()
@@ -122,6 +136,13 @@ module.exports = class WebRequestMonitor
           for callback in @_callbacks
             callback('timeout', reqInfo)
       @_recentRequests.pop()
+    # 还有未到期的请求才续约下一次检查；队列清空则停表（手动调用 _tick 也会撤销已预约的 timer）。
+    if @_recentRequests.peek()?
+      @_armTimer() if @watching and not @timer?
+    else if @timer?
+      clearTimeout(@timer)
+      @timer = null
+    return
 
   _requestHeadersReceived: (req, responseHeaders) ->
     reqInfo = @_requests[req.requestId]
@@ -144,6 +165,11 @@ module.exports = class WebRequestMonitor
     delete @_requests[req.requestId]
 
     return if req.tabId < 0
+    # 取消判定要先于下面按 URL/错误的过滤：本地页面的取消也要收尾，否则 monitoring 永久 start。
+    if req.error == 'net::ERR_ABORTED' and reqInfo
+      for callback in @_callbacks
+        callback('canceled', req)
+      return
     return if req.error == 'net::ERR_INCOMPLETE_CHUNKED_ENCODING'
     return if req.error.indexOf('BLOCKED') >= 0
     return if req.error.indexOf('net::ERR_FILE_') == 0
@@ -156,11 +182,6 @@ module.exports = class WebRequestMonitor
     # Some ad-blocking extensions may redirect requests to 127.0.0.1.
     return if req.url.indexOf('://127.0.0.1') > 0
     return unless reqInfo
-    if req.error == 'net::ERR_ABORTED'
-      if reqInfo.timeoutCalled and not reqInfo.noTimeout
-        for callback in @_callbacks
-          callback('timeoutAbort', req)
-      return
     for callback in @_callbacks
       callback('error', req)
 
@@ -189,12 +210,15 @@ module.exports = class WebRequestMonitor
     req.contentType = contentType if contentType
     req
 
+  # 只有真实网络失败归入 error；timeout 只是「慢」（>5s 未见响应头），不能算失败。
+  # canceled 覆盖 ERR_ABORTED（含超时后被 abort/替换）；从 error 降级时要回滚 errorCount。
   eventCategory:
     start: 'ongoing'
     ongoing: 'ongoing'
-    timeout: 'error'
+    timeout: 'slow'
     error: 'error'
-    timeoutAbort: 'error'
+    timeoutAbort: 'canceled'
+    canceled: 'canceled'
     done: 'done'
 
   tabsWatching: false
@@ -234,6 +258,8 @@ module.exports = class WebRequestMonitor
     requestStatus: {} # {requestId: 'start'/'done'/'....'}
 
     ongoingCount: 0
+    slowCount: 0
+    canceledCount: 0
     errorCount: 0
     doneCount: 0
 
@@ -276,17 +302,20 @@ module.exports = class WebRequestMonitor
           statusInfo: statusInfo,
         }
       )
-      if (oldStatus = info.requestStatus[req.requestId])
-        info[@eventCategory[oldStatus] + 'Count']--
+      oldStatus = info.requestStatus[req.requestId]
+      oldCategory = if oldStatus then @eventCategory[oldStatus] else null
+      newCategory = @eventCategory[status] ? 'ongoing'
+      if oldCategory
+        info[oldCategory + 'Count']--
       else
         return if status == 'timeoutAbort'
         info.requestCount++
       info.requestStatus[req.requestId] = status
-      info[@eventCategory[status] + 'Count']++
+      info[newCategory + 'Count']++
       id = @getSummaryId?(req)
       if id?
-        if @eventCategory[status] == 'error'
-          if @eventCategory[oldStatus] != 'error'
+        if newCategory == 'error'
+          if oldCategory != 'error'
             summaryItem = info.summary[id]
             if not summaryItem?
               hostname = Url.parse(req.url).hostname
@@ -295,8 +324,11 @@ module.exports = class WebRequestMonitor
                 errorCount: 0
               }
             summaryItem.errorCount++
-        else if @eventCategory[oldStatus] == 'error'
+        else if oldCategory == 'error'
+          # 真实失败后的纠正（例如随后收到 done，或被降级取消）：回滚该域计数，归零即移除。
           summaryItem = info.summary[id]
-          summaryItem.errorCount-- if summaryItem?
+          if summaryItem?
+            summaryItem.errorCount--
+            delete info.summary[id] if summaryItem.errorCount <= 0
       for callback in @_tabCallbacks
         callback(req.tabId, info, req, status)

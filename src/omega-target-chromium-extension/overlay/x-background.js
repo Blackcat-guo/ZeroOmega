@@ -11,8 +11,7 @@ import "./js/log_error.js"
 //import "./log.js"
 //import "./lib/FileSaver/FileSaver.min.js"
 import "./js/omega_debug.js"
-// P2-GEO-01：chrome.debugger 引擎级时区控制器（必须在 background.js 之前加载）。
-import "./js/geo_debugger.js"
+// v2：不再加载 chrome.debugger 引擎级时区控制器（已彻底移除），只保留注入层时区伪装。
 // P3-GEO-01：精度与位置随机化纯函数模块（供 background 的一次性换点闹钟使用）。
 import "./geospoof-precision.js"
 // P3-GEO-02：VPN 同步（必须在 background.js 之前加载；只用事件/一次性闸门，无 setInterval）。
@@ -31,7 +30,9 @@ import "./js/background.js" // zeroBackground
 
 const isFirefox = !!globalThis.localStorage
 
-globalThis.POPUPHTMLURL = './popup-iframe.html'
+// 弹窗入口统一用自包含的单页 popup/index.html：旧 popup-iframe 依赖已被移除的 $script 加载器，
+// 且多一层 iframe 会带来高度/错误上报问题。
+globalThis.POPUPHTMLURL = './popup/index.html'
 //if android, (eg. edge canary for android), use default popup/index.html
 //https://github.com/zero-peak/ZeroOmega/issues/93
 if (globalThis.navigator && /Android/i.test(globalThis.navigator.userAgent)){

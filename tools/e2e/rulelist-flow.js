@@ -190,7 +190,7 @@ async function main() {
     await sleep(200);
     const about = await evalIn(`(() => ({ outbound: document.querySelectorAll('#about-outbound-list li').length, boundaries: document.querySelectorAll('#about-boundaries li').length, limitations: document.querySelectorAll('#about-limitations li').length, text: document.getElementById('about-outbound-list').textContent }))()`);
     check('B3 外发清单 8 项且逐项标明状态', about.outbound === 8 && /按需启用/.test(about.text) && /未使用/.test(about.text), JSON.stringify({ outbound: about.outbound }));
-    check('B3 能力边界 6 条 / 已知限制 17 条', about.boundaries === 6 && about.limitations === 17, about.boundaries + '/' + about.limitations);
+    check('B3 能力边界 5 条 / 已知限制 16 条', about.boundaries === 5 && about.limitations === 16, about.boundaries + '/' + about.limitations);
 
     // 收尾：删除本次创建的代理，避免残留影响打包验证环境（扩展 profile 为临时目录，本步仅验证删除路径）。
     await evalIn(`document.querySelector('.nav-item[data-pane="servers"]').click()`);

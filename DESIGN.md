@@ -1,4 +1,4 @@
-# ZeroOmega 二创设计：站点代理白名单（Firefox 优先）
+# OmegaGeo 设计：站点代理白名单（Firefox 优先；基于 ZeroOmega 二创）
 
 > 上游：zero-peak/ZeroOmega（GPL-3.0），本工程在其 CoffeeScript 源码上二创。
 > 本地参考源码：/root/workspace/create/zeroomega-ref

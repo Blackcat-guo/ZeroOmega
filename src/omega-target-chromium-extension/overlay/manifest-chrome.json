@@ -1,6 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Proxy SwitchyOmega 3 (ZeroOmega)",
+  "name": "OmegaGeo",
+  "short_name": "OmegaGeo",
   "version": "3.5.3",
   "description": "__MSG_manifest_app_description__",
   "icons": {
@@ -50,11 +51,9 @@
     "contextMenus",
     "webRequestAuthProvider",
     "declarativeNetRequest",
-    "debugger",
     "privacy"
   ],
   "optional_permissions": [
-    "webNavigation",
     "idle"
   ],
   "host_permissions": [

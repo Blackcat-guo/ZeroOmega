@@ -1,8 +1,8 @@
 {
-  "name": "zeroomega-siteproxy-fork",
+  "name": "omegageo",
   "version": "0.1.0",
   "private": true,
-  "description": "ZeroOmega 二创：站点代理白名单（Firefox / Chrome）",
+  "description": "OmegaGeo：站点代理白名单与位置伪装（Firefox / Chrome；基于 ZeroOmega 二创）",
   "scripts": {
     "build": "node build/build.js",
     "verify": "node build/validate.js",
@@ -17,7 +17,6 @@
     "e2e:spoof": "node tools/e2e/spoof-flow.js",
     "e2e:fresh": "node tools/e2e/fresh-install.js",
     "e2e:geosites": "node tools/e2e/geospoof-sites.js",
-    "e2e:debugger": "node tools/e2e/geo-debugger-flow.js",
     "e2e:precision": "node tools/e2e/geo-precision-flow.js",
     "e2e:langmap": "node tools/e2e/geo-language-flow.js",
     "e2e:badge": "node tools/e2e/badge-flow.js",

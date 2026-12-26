@@ -259,24 +259,78 @@ zeroBackground = (zeroStorage, opts) ->
   catch e
     geoFanout = null
     Log.error('geoFanout init ==>', e)
+  # v2 性能：storage.session 标记「本次浏览器会话里可能仍有页面处于 GeoSpoof 激活态」。
+  # 仅当标记不为 true 且运行期配置确定全关时，SW 冷启才跳过无意义的全标签广播；
+  # 若曾激活过（标记为 true），即使当前读到关闭也会广播一次以撤销页面上的注入。
+  GEO_PAGES_ACTIVE_KEY = 'geoSpoofPagesActive'
+  geoRuntimeMayBeActive = -> true
+  geoPagesMarkerLast = null
+  markGeoPagesActive = (active) ->
+    active = !!active
+    return if geoPagesMarkerLast is active
+    try
+      sessionArea = chrome?.storage?.session
+      return unless sessionArea? and typeof sessionArea.set == 'function'
+      geoPagesMarkerLast = active
+      payload = {}
+      payload[GEO_PAGES_ACTIVE_KEY] = active
+      ret = sessionArea.set(payload, -> try chrome.runtime.lastError)
+      if ret?.then?
+        ret.then((-> return), (-> geoPagesMarkerLast = null))
+    catch e
+      geoPagesMarkerLast = null
+    return
+  readGeoPagesMarker = (cb) ->
+    done = false
+    finish = (value) ->
+      return if done
+      done = true
+      geoPagesMarkerLast = !!value
+      cb(!!value)
+      return
+    try
+      sessionArea = chrome?.storage?.session
+      unless sessionArea? and typeof sessionArea.get == 'function'
+        finish(true)
+        return
+      ret = sessionArea.get GEO_PAGES_ACTIVE_KEY, (items) ->
+        try
+          if chrome?.runtime?.lastError
+            finish(true)
+          else
+            finish(!!(items and items[GEO_PAGES_ACTIVE_KEY]))
+        catch e
+          finish(true)
+        return
+      if ret?.then?
+        ret.then(((items) -> finish(!!(items and items[GEO_PAGES_ACTIVE_KEY]))), (-> finish(true)))
+    catch e
+      finish(true)
+    return
   notifyGeoSpoofTabs = ->
     return unless geoFanout?
     try
+      active = true
+      try
+        active = !!geoRuntimeMayBeActive()
+      catch e
+        active = true
+      # 可能激活：先记账再广播，宁可多一次保守广播也不能漏掉关闭时的撤销广播。
+      markGeoPagesActive(true) if active
       promise = geoFanout.notify?()
-      promise?.catch?((err) -> Log.error('geoSpoof fanout ==>', err))
+      if promise?.then?
+        promise.then((res) =>
+          markGeoPagesActive(false) unless active
+          return
+        )
+        promise.catch?((err) -> Log.error('geoSpoof fanout ==>', err))
+      else
+        markGeoPagesActive(false) unless active
     catch e
       Log.error('geoSpoof fanout ==>', e)
     return
 
-  # P2-GEO-01：引擎级时区控制器。构造时即注册 webNavigation/tabs/debugger 监听，
-  # 这样 Service Worker 被早导航事件唤醒时也能尽早 attach；实际启用由配置决定（默认关）。
-  geoDebugger = null
-  try
-    if globalThis.zeroGeoSpoofDebugger?.create?
-      geoDebugger = globalThis.zeroGeoSpoofDebugger.create(chrome, options, Log)
-      options._geoDebugger = geoDebugger
-  catch e
-    Log.error('geo_debugger init ==>', e)
+  # v2：chrome.debugger 引擎级时区已彻底移除（避免 Chrome「已开始调试此浏览器」提示条与额外权限）。
 
   options._actionForUrl = actionForUrl
 
@@ -676,9 +730,13 @@ zeroBackground = (zeroStorage, opts) ->
       precisionCadence = null
       Log.error('precision cadence init ==>', e)
 
-    applyPrecisionCadence = ->
+    # v2 性能：默认回调仍是一次广播；启动时若确定全关且无激活标记，传空回调只维护闹钟/镜像。
+    applyPrecisionCadence = (onApplied) ->
       return unless precisionCadence?
-      precisionCadence.apply(notifyGeoSpoofTabs)
+      if typeof onApplied == 'function'
+        precisionCadence.apply(onApplied)
+      else
+        precisionCadence.apply(notifyGeoSpoofTabs)
 
     # T11（GEO 7.1）：WebRTC 网络层防泄漏（chrome.privacy.network.webRTCIPHandlingPolicy）
     # 委托给 geo_fanout.js 的 WebRtcPrivacyPolicy：总开关与 webrtcEnabled 同时为真时设为
@@ -694,30 +752,58 @@ zeroBackground = (zeroStorage, opts) ->
       return unless webrtcPolicy?
       webrtcPolicy.apply(cfg)
 
-    applyGeoConfig = ->
+    # 运行期是否可能仍有页面处于激活态：与内容脚本 isRawActive 同口径（位置 / 语言 / WebRTC）。
+    # 读不到完整配置时保守返回 true（照常广播）。
+    geoRuntimeMayBeActive = ->
+      try
+        geo = if options.getGeoSpoofConfig? then options.getGeoSpoofConfig() else null
+        signals = if options.getSignalSpoofConfig? then options.getSignalSpoofConfig() else null
+        return true unless geo? and signals?
+        return true if geo.enabled == true or signals.webrtcEnabled == true
+        mode = if signals.localeMode in ['off', 'match', 'custom'] then signals.localeMode else (if signals.localeEnabled then 'custom' else 'off')
+        return mode isnt 'off'
+      catch e
+        return true
+
+    applyGeoConfig = (skipBroadcast = false) ->
       cfg = null
       try
         cfg = if options.getGeoSpoofConfig? then options.getGeoSpoofConfig() else null
       catch e
         cfg = null
       indicator.setGeoConfig(cfg)
-      try
-        geoDebugger?.applyConfig(cfg)
-      catch e
-        Log.error('geo_debugger apply ==>', e)
+      # v2：不再有 debugger 引擎级时区控制器。
       try
         applyWebRtcPrivacy(cfg)
       catch e
         Log.error('webrtc privacy apply ==>', e)
+      cadenceNotified = false
       try
-        applyPrecisionCadence()
+        if precisionCadence?
+          # 精度节拍 apply 在镜像写完（或禁用时立即）回调一次；v2 性能：关闭态启动传空回调跳过广播。
+          if skipBroadcast
+            applyPrecisionCadence(->)
+          else
+            applyPrecisionCadence()
+          cadenceNotified = true
       catch e
         Log.error('precision cadence apply ==>', e)
+        cadenceNotified = false
       # T11（GEO F1）：把最新三键快照广播给已打开的 http(s) 标签页；内容脚本重算配置
       # 并 dispatch geospoof:config（不重新注入）。精度镜像写完后由 applyPrecisionCadence
-      # 回调再次触发（携带新的 updatedAt）；配置保存路径存储已落盘，避免内存镜像竞态。
-      notifyGeoSpoofTabs()
-    applyGeoConfig()
+      # 回调触发（携带新的 updatedAt）；v2 性能：每次 apply 只广播一次（原来节拍回调之外
+      # 又无条件 notify 一遍，导致每个标签每次配置变化收到两份相同 geoSpoofUpdate）。
+      unless cadenceNotified or skipBroadcast
+        notifyGeoSpoofTabs()
+    # 启动：先读 session 激活标记；仅「标记不为 true 且当前确定全关」才跳过首次广播。
+    readGeoPagesMarker (markerActive) ->
+      skipBroadcast = false
+      try
+        skipBroadcast = !markerActive and not geoRuntimeMayBeActive()
+      catch e
+        skipBroadcast = false
+      applyGeoConfig(skipBroadcast)
+      return
     options.watch (changes) ->
       return unless changes
       return unless Object::hasOwnProperty.call(changes, 'geoSpoof')
@@ -865,16 +951,18 @@ zeroBackground = (zeroStorage, opts) ->
 
       promise = Promise.resolve().then -> method.apply(target, request.args)
       if request.refreshActivePage
-        promise.then refreshActivePageIfEnabled
+        promise.then(refreshActivePageIfEnabled).catch (error) ->
+          Log.error('refreshActivePage ==>', error)
       return if request.noReply
 
+      # 成功链与失败链合并成一条：单独挂 promise.then(...) 会派生出未处理的子 Promise，
+      # 任何方法抛错都会被 Bluebird 额外记一条 Unhandled rejection。
       promise.then (result) ->
         if request.method == 'updateProfile'
           for own key, value of result
             result[key] = encodeError(value)
         respond(result: result)
-
-      promise.catch (error) ->
+      .catch (error) ->
         Log.error(request.method + ' ==>', error)
         respond(error: encodeError(error))
 

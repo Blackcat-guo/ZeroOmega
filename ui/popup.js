@@ -7,7 +7,7 @@
 (function () {
   var doc = document;
   var state = {
-    host: '', path: '', rules: [], profiles: [], busy: false,
+    host: '', path: '', pageUrl: '', rules: [], profiles: [], busy: false,
     notControllable: '', externalProfile: null, showExternalProfile: true,
     canAddCondition: false, conditionTargets: [], currentProfileName: '',
     tabId: null, pageInfo: null, tempDomain: '', tempRuleProfileName: '', tempBusy: false,
@@ -26,10 +26,10 @@
     popup_proxyNotControllable_app: '其他应用正在控制代理设置。请禁用或者卸载发生冲突的应用。',
     popup_proxyNotControllable_policy: '代理设置被本地策略强制指定，无法修改。请联系系统管理员。',
     popup_proxyNotControllable_unknown: '无法设置代理设置。请检查系统和浏览器设置。',
-    popup_proxyNotControllable_disabled: '在其他应用或扩展的要求下，ZeroOmega 已经禁用代理设置。',
-    popup_proxyNotControllable_upgrade: '代理设置现在由新版本的 ZeroOmega 控制。',
-    popup_proxyNotControllableDetails: '如果不解决以上问题，则无法使用ZeroOmega切换代理。',
-    popup_proxyNotControllableDetails_upgrade: '两个不同版本的 ZeroOmega （如稳定版和测试版）不能共存。请禁用其中之一。',
+    popup_proxyNotControllable_disabled: '在其他应用或扩展的要求下，OmegaGeo 已经禁用代理设置。',
+    popup_proxyNotControllable_upgrade: '代理设置现在由新版本的 OmegaGeo 控制。',
+    popup_proxyNotControllableDetails: '如果不解决以上问题，则无法使用 OmegaGeo 切换代理。',
+    popup_proxyNotControllableDetails_upgrade: '两个不同版本的 OmegaGeo （如稳定版和测试版）不能共存。请禁用其中之一。',
     popup_proxyNotControllableManage: '管理扩展',
     popup_externalProfile: '(外部情景模式)',
     popup_externalProfileName: '配置名称',
@@ -38,11 +38,11 @@
     popup_reload: '重启插件',
     popup_reportIssues: '反馈问题',
     popup_errorLog: '保存错误日志',
-    popup_requestErrorCount: '$COUNT$个资源未加载',
-    popup_requestErrorHeading: '加载失败的资源列表',
-    popup_requestErrorWarning: '由于网络原因，此页面部分资源加载失败。这些问题可能是由您的网络、代理服务器或网站本身引起的。',
-    popup_requestErrorWarningHelp: '这些问题并非由 ZeroOmega 自身导致，它只不过检测并报告了错误而已。',
-    popup_requestErrorAddCondition: '您可以查看以下域名，并根据实际情况确定是否对其使用代理。',
+    popup_requestErrorCount: '$COUNT$ 个外部资源加载失败',
+    popup_requestErrorHeading: '部分外部资源未成功加载',
+    popup_requestErrorWarning: '检测到本页有外部资源（如图片、广告、统计脚本）未成功加载。常见原因是该资源服务器不可达、被网络或广告拦截阻断，或跨域访问被网站自身拒绝。',
+    popup_requestErrorWarningHelp: '本站主页面已正常打开；这通常不代表站点代理或扩展失效，扩展也没有拦截这些请求。若页面功能正常，可以忽略本提示。',
+    popup_requestErrorAddCondition: '若某个域名需要走代理才能加载，可将它加入自动切换：',
     popup_requestErrorCannotAddCondition: '在使用自动切换情景时，才可以将这些资源添加为切换条件。',
     popup_configureMonitorWebRequests: '设置网络检测选项',
     popup_tempRuleCurrentLabel: '当前临时规则：',
@@ -900,7 +900,7 @@
     section.setAttribute('data-error-count', String(count));
     $('request-error-heading').textContent = t('popup_requestErrorHeading');
     $('request-error-count').textContent =
-      t('popup_requestErrorCount', '$COUNT$个资源未加载').replace(/\$COUNT\$/g, String(count));
+      t('popup_requestErrorCount', '$COUNT$ 个外部资源加载失败').replace(/\$COUNT\$/g, String(count));
     $('request-error-warning').textContent = t('popup_requestErrorWarning');
     $('request-error-help').textContent = t('popup_requestErrorWarningHelp');
     $('request-error-add').textContent = t('popup_requestErrorAddCondition');
@@ -1017,7 +1017,7 @@
     if (!state.host) return;
     var info = null;
     try {
-      info = await send('getPageInfo');
+      info = await send('getPageInfo', { tabId: state.tabId, url: state.pageUrl || '' });
     } catch (error) {
       info = null;
     }
@@ -1271,7 +1271,7 @@
       if (url) {
         var link = doc.createElement('a');
         link.href = url;
-        link.download = 'ZeroOmegaLog_' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
+        link.download = 'OmegaGeoLog_' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
         doc.body.appendChild(link);
         link.click();
         doc.body.removeChild(link);
@@ -1337,6 +1337,7 @@
 
     state.host = url.hostname.toLowerCase();
     state.path = url.pathname || '/';
+    state.pageUrl = url.href;
     $('site-host').textContent = state.host;
     $('site-path').textContent = state.path;
     $('subdomain-hint').textContent = '*.' + state.host;

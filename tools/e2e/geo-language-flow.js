@@ -127,14 +127,21 @@ async function main() {
   const probeSite = async (host) => {
     const { targetId } = await cdp.send('Target.createTarget', { url: 'http://' + host + ':' + PORT_SITE + '/probe' });
     const session = await attach(targetId);
-    await sleep(1800);
-    const out = await evalIn(session, `(() => ({
+    const read = () => evalIn(session, `(() => ({
       lang: navigator.language,
       langs: Array.from(navigator.languages || []),
       locale: Intl.DateTimeFormat().resolvedOptions().locale,
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
       tzo: new Date().getTimezoneOffset()
     }))()`);
+    // 顺序跑多个 E2E 时 Service Worker 可能刚被回收，固定 1.8s 等待偶发不够：轮询到注入脚本已加载后再读。
+    let out = null;
+    for (let i = 0; i < 25; i++) {
+      await sleep(300);
+      const injected = await evalIn(session, `!!Array.from(document.scripts || []).find((s) => /page\\.js(?:\\?|$)/.test(s.src || ''))`);
+      if (injected) { await sleep(350); out = await read(); break; }
+      out = await read();
+    }
     await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
     return out;
   };

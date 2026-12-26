@@ -498,14 +498,14 @@ class ChromeOptions extends OmegaTarget.Options
       return @_geoDebugger.getStatus()
     {enabled: false, attachedTabIds: []}
 
-  getPageInfo: ({tabId, url}) ->
-    errorCount = @_requestMonitor?.tabInfo[tabId]?.errorCount
+  getPageInfo: ({tabId, url} = {}) ->
+    errorCount = if tabId? then @_requestMonitor?.tabInfo[tabId]?.errorCount else undefined
     geoStatus = @getGeoStatus(tabId)
     result = if errorCount then {errorCount: errorCount} else null
     if geoStatus?.enabled
       result = {errorCount: errorCount, geoStatus: geoStatus}
     getBadge = new Promise (resolve, reject) ->
-      if not chrome.action.getBadgeText?
+      if not tabId? or not chrome?.action?.getBadgeText?
         resolve('')
         return
       chrome.action.getBadgeText {tabId: tabId}, (result) ->

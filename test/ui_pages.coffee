@@ -947,8 +947,8 @@ describe 'options P1 UI（代理服务器与规则）', ->
         expect(aboutText).to.contain 'GPL-3.0'
         expect(aboutText).to.contain 'GeoSpoof'
         expect(aboutText).to.contain 'github.com/zero-peak/ZeroOmega'
-        expect(doc.querySelectorAll('#about-boundaries li').length).to.equal 6
-        expect(doc.querySelectorAll('#about-limitations li').length).to.equal 17
+        expect(doc.querySelectorAll('#about-boundaries li').length).to.equal 5
+        expect(doc.querySelectorAll('#about-limitations li').length).to.equal 16
         expect(doc.querySelector('#pane-about a[href*="zero-peak/ZeroOmega"]')).to.not.equal null
         dialog = dom.window.OmegaOptionsText.dialog
         for key in ['dialog_deleteProfile', 'dialog_deleteProfileWithRules', 'dialog_deleteRule', 'dialog_deleteSwitchRule', 'dialog_removeFavorite']
@@ -1223,78 +1223,21 @@ describe 'options P1 UI（代理服务器与规则）', ->
       .then ->
         dom2.window.close()
 
-describe 'options P2 引擎级时区（t13）', ->
-  it 'P2-GEO-01 引擎级时区：按需申请 webNavigation、完整配置保存、帮助条不再提示与关闭恢复注入', ->
+describe 'options v2 移除 debugger 引擎级时区（t2）', ->
+  it 'v2 不再渲染引擎级时区卡片/开关，也不申请 webNavigation 权限', ->
     opts = makeOptions()
-    chrome = null
     dom = null
-    perms = []
-    opts.setGeoSpoofConfig({enabled: true, lat: 35.6762, lng: 139.6503, accuracy: 20, tzOffset: 9, scopeMode: 'all', scopeList: [], siteLocations: []})
+    chrome = makeChrome(opts, 'https://example.com/')
+    dom = mount('ui/options.html', 'ui/options.js', chrome)
+    doc = dom.window.document
+    showPane(dom, 'signals')
+    waitFor((-> doc.getElementById('pane-signals')), '信号面板未渲染')
     .then ->
-      chrome = makeChrome(opts, 'https://example.com/')
-      chrome.permissions =
-        contains: (p, cb) -> perms.push('contains'); cb(false)
-        request: (p, cb) -> perms.push('request:' + p.permissions.join(',')); cb(true)
-        remove: (p, cb) -> perms.push('remove:' + p.permissions.join(',')); cb()
-      dom = mount('ui/options.html', 'ui/options.js', chrome)
-      doc = dom.window.document
-      showPane(dom, 'signals')
-      waitFor((-> doc.getElementById('geo-debugger-msg')?.textContent.indexOf('未启用') >= 0), '引擎级时区初始状态未渲染')
-    .then ->
-      doc = dom.window.document
-      win = dom.window
-      checkbox = doc.getElementById('geo-debugger-enabled')
-      help = doc.getElementById('geo-debugger-help')
-      msg = doc.getElementById('geo-debugger-msg')
-      expect(checkbox).to.exist
-      expect(checkbox.checked).to.equal false
-      expect(help.hidden).to.equal false
-      expect(msg.textContent).to.contain '引擎级时区未启用'
-      expect(win.OmegaGeoSpoofDebuggerText.debuggerBannerHelp_text).to.be.a('string')
-      expect(doc.getElementById('geo-debugger-help-link').getAttribute('href')).to.equal 'https://geospoof.com/engine-level-spoofing'
-      # 开启：先 contains(false) -> request(webNavigation) 授权；保存完整配置（enabled/lat 不丢）。
-      checkbox.checked = true
-      checkbox.dispatchEvent(new win.Event('change', {bubbles: true}))
-      waitFor((-> opts.getGeoSpoofConfig().debuggerModeEnabled == true), 'debuggerModeEnabled 未保存')
-    .then ->
-      doc = dom.window.document
-      win = dom.window
-      checkbox = doc.getElementById('geo-debugger-enabled')
-      help = doc.getElementById('geo-debugger-help')
-      msg = doc.getElementById('geo-debugger-msg')
-      expect(perms).to.deep.equal ['contains', 'request:webNavigation']
-      cfg = opts.getGeoSpoofConfig()
-      expect(cfg.enabled).to.equal true
-      expect(cfg.lat).to.equal 35.6762
-      expect(cfg.tzOffset).to.equal 9
-      expect(cfg.debuggerModeEnabled).to.equal true
-      expect(help.hidden).to.equal false
-      expect(msg.textContent).to.contain '已开启引擎级时区'
-      expect(msg.textContent).to.not.contain '回退'
-      # 不再提示：持久化 debuggerBannerHelpDismissed 并隐藏帮助条，不关闭引擎开关。
-      click(dom, doc.getElementById('geo-debugger-help-dismiss'))
-      waitFor((-> opts.getGeoSpoofConfig().debuggerBannerHelpDismissed == true), '帮助条关闭状态未保存')
-    .then ->
-      doc = dom.window.document
-      win = dom.window
-      expect(opts.getGeoSpoofConfig().debuggerModeEnabled).to.equal true
-      expect(doc.getElementById('geo-debugger-help').hidden).to.equal true
-      expect(doc.getElementById('geo-debugger-msg').textContent).to.contain '保持开启'
-      # 关闭：保留位置伪装总开关，归还 webNavigation 可选权限，状态回到未启用文案。
-      checkbox = doc.getElementById('geo-debugger-enabled')
-      checkbox.checked = false
-      checkbox.dispatchEvent(new win.Event('change', {bubbles: true}))
-      waitFor((-> opts.getGeoSpoofConfig().debuggerModeEnabled == false), '关闭引擎级时区未保存')
-    .then ->
-      cfg = opts.getGeoSpoofConfig()
-      expect(cfg.enabled).to.equal true
-      expect(cfg.lat).to.equal 35.6762
-      expect(cfg.debuggerModeEnabled).to.equal false
-      expect(cfg.debuggerBannerHelpDismissed).to.equal true
-      expect(perms).to.include 'remove:webNavigation'
-      expect(dom.window.document.getElementById('geo-debugger-msg').textContent).to.contain '已关闭引擎级时区'
+      expect(doc.getElementById('geo-debugger-card')).to.equal null
+      expect(doc.getElementById('geo-debugger-enabled')).to.equal null
+      expect(doc.getElementById('geo-debugger-help')).to.equal null
+      expect(doc.getElementById('geo-debugger-msg')).to.equal null
       dom.window.close()
-
 describe 'options P2 PAC 脚本（t25）', ->
   paddrOf = (doc, name) ->
     for li in doc.querySelectorAll('#profile-list .profile-item')

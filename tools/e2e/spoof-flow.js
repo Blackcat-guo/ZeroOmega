@@ -218,6 +218,41 @@ async function main() {
   };
 
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 760, deviceScaleFactor: 2, mobile: false }, optSession);
+  await sleep(500);
+  // 首次打开会显示引导弹窗：先验证其表面不透明（半透明会让下层文字透出），截图后点「跳过引导」再截各面板。
+  const onboard = await evalIn(optSession, `(() => {
+    const d = document.getElementById('onboarding-dialog');
+    if (!d) return null;
+    const open = d.hasAttribute('open');
+    const cs = getComputedStyle(d);
+    return { open, bg: cs.backgroundColor, radius: cs.borderRadius };
+  })()`);
+  if (onboard && onboard.open) {
+    check('引导弹窗为不透明表面（不下层透字）', /^rgb/.test(onboard.bg) && !/rgba|transparent/.test(onboard.bg), onboard.bg + ' / ' + onboard.radius);
+    await shoot(optSession, 'onboarding.png');
+    await evalIn(optSession, `(() => { const b = document.getElementById('onboarding-skip'); if (b) b.click(); return true; })()`);
+    await sleep(350);
+  }
+  const desktopLayout = await evalIn(optSession, `(() => {
+    const content = document.querySelector('.content');
+    const h2 = document.querySelector('.pane:not([hidden]) .pane-head h2');
+    const cs = getComputedStyle(h2);
+    return {
+      docScrolls: document.documentElement.scrollHeight > innerHeight + 1,
+      contentOverflowY: getComputedStyle(content).overflowY,
+      htmlOverflowY: getComputedStyle(document.documentElement).overflowY,
+      bodyOverflowY: getComputedStyle(document.body).overflowY,
+      docScrollHeight: document.documentElement.scrollHeight,
+      innerHeight,
+      h2Outline: cs.outlineStyle + ' ' + cs.outlineWidth,
+      h2Active: document.activeElement === h2,
+      contentCardBg: getComputedStyle(document.querySelector('.card')).backgroundColor
+    };
+  })()`);
+  check('桌面端只有右侧内容区滚动（无外层第二条滚动条）', desktopLayout.htmlOverflowY === 'hidden' && desktopLayout.bodyOverflowY === 'hidden' && desktopLayout.contentOverflowY === 'auto',
+    'html=' + desktopLayout.htmlOverflowY + ' body=' + desktopLayout.bodyOverflowY + ' content=' + desktopLayout.contentOverflowY + ' docScrollHeight=' + desktopLayout.docScrollHeight + ' innerHeight=' + desktopLayout.innerHeight);
+  check('面板标题无蓝色焦点大框（仍保留读屏聚焦）', !/solid/.test(desktopLayout.h2Outline), 'outline=' + desktopLayout.h2Outline);
+  check('内容卡片使用不透明表面', /^rgb\(/.test(desktopLayout.contentCardBg), desktopLayout.contentCardBg);
   for (const pane of ['general', 'servers', 'rules', 'location', 'signals']) {
     await evalIn(optSession, `(() => {
       document.querySelector('.nav-item[data-pane="${pane}"]').click();
@@ -231,6 +266,16 @@ async function main() {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 420, height: 800, deviceScaleFactor: 2, mobile: false }, optSession);
   await sleep(700);
   await shoot(optSession, 'pane-narrow.png');
+  const narrowLayout = await evalIn(optSession, `(() => {
+    const content = document.querySelector('.content');
+    return {
+      contentOverflowY: getComputedStyle(content).overflowY,
+      bodyOverflowY: getComputedStyle(document.body).overflowY,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth + 1
+    };
+  })()`);
+  check('窄屏整页单滚动且无横向溢出', narrowLayout.contentOverflowY === 'visible' && narrowLayout.bodyOverflowY === 'visible' && narrowLayout.horizontalOverflow === false,
+    'content=' + narrowLayout.contentOverflowY + ' body=' + narrowLayout.bodyOverflowY + ' overflowX=' + narrowLayout.horizontalOverflow);
 
   const failed = results.filter((r) => !r.ok);
   console.log('\n' + '='.repeat(50));

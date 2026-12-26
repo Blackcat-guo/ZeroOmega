@@ -135,7 +135,7 @@ describe('弹窗 P1-ZO-08/09（jsdom）', function () {
       ['app', '其他应用正在控制代理设置'],
       ['policy', '代理设置被本地策略强制指定'],
       ['disabled', '在其他应用或扩展的要求下'],
-      ['upgrade', '代理设置现在由新版本的 ZeroOmega 控制'],
+      ['upgrade', '代理设置现在由新版本的 OmegaGeo 控制'],
       ['unknown', '无法设置代理设置']
     ];
 
@@ -163,7 +163,7 @@ describe('弹窗 P1-ZO-08/09（jsdom）', function () {
       const upgrade = doc.getElementById('not-controllable-upgrade');
       expect(upgrade.hidden).to.equal(false);
       expect(upgrade.textContent).to.contain('不能共存');
-      expect(doc.getElementById('not-controllable-detail').textContent).to.contain('无法使用ZeroOmega切换代理');
+      expect(doc.getElementById('not-controllable-detail').textContent).to.contain('无法使用 OmegaGeo 切换代理');
       dom.window.close();
     });
 
@@ -300,7 +300,7 @@ describe('弹窗 P1-ZO-08/09（jsdom）', function () {
       };
       click(dom, doc.getElementById('export-log'));
       await waitFor(() => downloads.length === 1, '未触发日志下载');
-      expect(downloads[0]).to.match(/^ZeroOmegaLog_.*\.txt$/);
+      expect(downloads[0]).to.match(/^OmegaGeoLog_.*\.txt$/);
       await waitFor(() => doc.getElementById('toast').textContent === '已导出日志',
         '未提示导出成功');
       dom.window.close();

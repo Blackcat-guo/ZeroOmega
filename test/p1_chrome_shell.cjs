@@ -238,25 +238,26 @@ describe('P1-GEO-10 manifest-chrome.json — iframe 注入配置', function () {
     expect(cs[0].match_about_blank).to.equal(true);
   });
 
-  it('P2 权限口径：保留 P1 既有权限并允许声明过的 debugger；webNavigation 仅在可选权限；仍拒绝不相关权限', function () {
-    // P2 起 debugger 变为必需权限（Chrome 禁止 debugger 作为 optional_permissions），
-    // webNavigation 为可选权限；保留原检查意图：不得出现未声明的扩张权限。
+  it('v2 权限口径：保留既有权限，v2 不再声明 debugger/webNavigation；idle 仅在可选权限', function () {
+    // v2 为消除「已开始调试此浏览器」提示条，彻底移除 debugger 与 webNavigation；
+    // 原检查意图不变：不得出现未声明的扩张权限。
     expect(manifest.permissions).to.have.members([
       'proxy', 'tabs', 'alarms', 'storage', 'unlimitedStorage', 'webRequest',
-      'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest', 'debugger',
+      'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest',
       'privacy',
     ]);
-    expect(manifest.optional_permissions).to.deep.equal(['webNavigation', 'idle']);
+    expect(manifest.optional_permissions).to.deep.equal(['idle']);
     // P1 既有权限必须全部保留。
     for (const p of ['proxy', 'tabs', 'alarms', 'storage', 'unlimitedStorage', 'webRequest', 'contextMenus', 'webRequestAuthProvider', 'declarativeNetRequest']) {
       expect(manifest.permissions).to.include(p);
     }
-    // webNavigation 不得升格为必需权限；P3-GEO-02 起 idle 进入 optional_permissions（已批准 P3 权限），
-    // 仍不得作为必需权限，未授权时降级为无活动触发。
+    // webNavigation/debugger 均已从清单移除；idle 仍为可选权限，不作为必需权限。
     expect(manifest.permissions).to.not.include('webNavigation');
+    expect(manifest.permissions).to.not.include('debugger');
     expect(manifest.permissions).to.not.include('idle');
     expect(manifest.optional_permissions).to.include('idle');
     expect(manifest.optional_permissions).to.not.include('debugger');
+    expect(manifest.optional_permissions).to.not.include('webNavigation');
     // 仍拒绝不相关/高危权限。
     for (const p of ['webRequestBlocking', 'cookies', 'history', 'bookmarks', 'downloads', 'management', 'nativeMessaging', 'clipboardRead', 'clipboardWrite']) {
       expect(manifest.permissions).to.not.include(p);

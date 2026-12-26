@@ -888,10 +888,11 @@ describe('P3-GEO-02 VPN 同步全链路', function () {
     it('manifest：idle 只在 optional_permissions（已批准 P3 权限），未进入 permissions', () => {
       const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/omega-target-chromium-extension/overlay/manifest-chrome.json'), 'utf8'));
       expect(manifest.optional_permissions).to.include('idle');
-      expect(manifest.optional_permissions).to.include('webNavigation');
       expect(manifest.permissions).to.not.include('idle');
       expect(manifest.permissions).to.not.include('webNavigation');
+      expect(manifest.optional_permissions).to.not.include('webNavigation');
       expect(manifest.optional_permissions).to.not.include('debugger');
+      expect(manifest.permissions).to.not.include('debugger');
     });
 
     it('模块无 setInterval；使用事件/闸门；不调用 proxy.settings.set；UI 与 background 接线存在', () => {

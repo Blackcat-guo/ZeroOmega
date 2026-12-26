@@ -31,6 +31,8 @@
     switchProfiles: [],
     // W1/B0：自动切换规则集导入 / 导出（#switch-ruleset-card）状态。
     ruleImportBusy: false,
+    // t7：从仓库地址（https）导入规则集（#switch-ruleset-url-*）状态。
+    ruleUrlImportBusy: false,
     ruleExportBusy: false,
     ruleImportProfile: null,
     ruleExportFormat: '',
@@ -1259,6 +1261,71 @@
     return tr('switch.ruleset.reason.' + reason) || RULESET_REASON_FALLBACK[reason] || '';
   }
 
+  // ---- t7：从仓库地址（https）导入规则集 ----
+  // 后台接口：send('importRulesFromUrl', profileName, url, {mode, defaultTarget})
+  // 不传 strict：URL 导入默认容错，无法表达的远端规则逐条进入 errors 并计入 skipped/unexpressible。
+  // 返回结构：{added, skipped, duplicates, errors, total, parsed, unexpressible, mode, format,
+  //            sourceFormat, decoded, encoding, url, requestedUrl, redirects, bytes,
+  //            defaultTarget, exceptionTarget?}。
+  var RULESET_URL_ERROR_FALLBACK = {
+    INVALID_URL: '地址无效：请输入以 https:// 开头的完整规则集链接。',
+    UNSUPPORTED_PROTOCOL: '仅支持 https 地址；不支持 http、file 等协议，也不会向非 https 重定向目标发请求。',
+    TOO_MANY_REDIRECTS: '重定向次数过多（最多 5 次），请改用最终直链。',
+    REDIRECT_ERROR: '重定向响应异常（缺少有效的 Location），建议改用最终直链。',
+    TIMEOUT: '下载超时（超过 15 秒），请检查网络或换一个更快的镜像地址。',
+    TOO_LARGE: '规则集超过 10 MiB 上限，请改用精简版规则集。',
+    HTTP_ERROR: '服务器返回错误（非 2xx 状态），请确认地址可公开访问。',
+    NETWORK: '网络请求失败，请检查网络连接，或该地址是否可被当前网络访问。',
+    EMPTY: '地址返回了空内容，或内容中没有可导入的规则。',
+    PARSE_ERROR: '规则内容无法解析或已损坏；支持 GFWList Base64、AutoProxy、Switchy 行格式与 Omega JSON。',
+    UNKNOWN_PROFILE: '所选自动切换情景模式不存在，请重新选择。',
+    NOT_SWITCH_PROFILE: '所选情景模式不是自动切换模式。',
+    RULE_UNKNOWN_TARGET: '目标代理不存在，请重新选择目标代理，或检查当前配置的默认代理。',
+    INVALID_IMPORT_MODE: '导入模式无效，请重新选择合并或替换。'
+  };
+
+  function ruleSetUrlErrorCode(error) {
+    if (!error) return '';
+    var code = String(error.code || error.name || '');
+    if (/^[A-Z][A-Z0-9_]+$/.test(code)) return code;
+    if (Array.isArray(error.args) && typeof error.args[0] === 'string' &&
+        /^[A-Z][A-Z0-9_]+$/.test(error.args[0])) return error.args[0];
+    return '';
+  }
+
+  function ruleSetUrlErrorMessage(error) {
+    var code = ruleSetUrlErrorCode(error);
+    var detail = (error && error.message) ? String(error.message) : '';
+    var hint = '';
+    if (code) hint = tr('switch.ruleset.urlError.' + code) || RULESET_URL_ERROR_FALLBACK[code] || '';
+    if (hint) {
+      // 错误码提示在前；后台更具体的说明（HTTP 状态、行号、重定向原因等）括注在后。
+      if (detail && detail !== hint && detail.indexOf(hint) < 0) return hint + '（' + detail + '）';
+      return hint;
+    }
+    return detail || tr('switch.ruleset.urlFailed') || '从地址导入失败';
+  }
+
+  function ruleSetUrlFormatLabel(result) {
+    result = result || {};
+    if (result.decoded || result.sourceFormat === 'gfwlist') {
+      return tr('switch.ruleset.urlFormatGfwlist') || 'GFWList（Base64 → AutoProxy）';
+    }
+    var format = result.sourceFormat || result.format || '';
+    var label = ruleSetFormatLabel(format);
+    return label || '—';
+  }
+
+  function ruleSetUrlMeta(result) {
+    result = result || {};
+    var redirects = Number(result.redirects) || 0;
+    if (redirects > 0 && result.url) {
+      return tr('switch.ruleset.urlRedirected', { redirects: redirects, url: result.url })
+        || ('已跟随 ' + redirects + ' 次重定向，最终地址：' + result.url);
+    }
+    return '';
+  }
+
   // 结构化 errors → <li data-line data-reason data-code>。严格模式拒绝时 background
   // 的 encodeError 已透传 errors；这里只负责按行号/原因渲染，不解析 message 文本。
   function renderRuleSetErrorList(list, errors) {
@@ -1304,6 +1371,81 @@
     renderRuleSetErrorList(list, items);
   }
 
+  // ---- t7：URL 导入结果摘要 / 加载进度 / 状态提示 ----
+  function resetRuleUrlSummary() {
+    var summary = $('switch-ruleset-url-summary');
+    if (summary) {
+      summary.hidden = true;
+      summary.removeAttribute('data-state');
+    }
+    if ($('switch-ruleset-url-format')) $('switch-ruleset-url-format').textContent = '—';
+    ['switch-ruleset-url-total', 'switch-ruleset-url-added', 'switch-ruleset-url-duplicates', 'switch-ruleset-url-skipped'].forEach(function (id) {
+      var el = $(id);
+      if (el) el.textContent = '0';
+    });
+    var meta = $('switch-ruleset-url-meta');
+    if (meta) { meta.textContent = ''; meta.hidden = true; }
+    var errors = $('switch-ruleset-url-errors');
+    if (errors) { errors.textContent = ''; errors.hidden = true; }
+  }
+
+  function renderRuleUrlSummary(report) {
+    report = report || {};
+    var summary = $('switch-ruleset-url-summary');
+    if (!summary) return;
+    summary.hidden = false;
+    summary.setAttribute('data-state', report.state || 'ok');
+    if ($('switch-ruleset-url-format')) $('switch-ruleset-url-format').textContent = report.formatLabel || '—';
+    if ($('switch-ruleset-url-total')) $('switch-ruleset-url-total').textContent = String(Number(report.total) || 0);
+    if ($('switch-ruleset-url-added')) $('switch-ruleset-url-added').textContent = String(Number(report.added) || 0);
+    if ($('switch-ruleset-url-duplicates')) $('switch-ruleset-url-duplicates').textContent = String(Number(report.duplicates) || 0);
+    if ($('switch-ruleset-url-skipped')) $('switch-ruleset-url-skipped').textContent = String(Number(report.skipped) || 0);
+    var meta = $('switch-ruleset-url-meta');
+    if (meta) {
+      var metaText = report.meta ? String(report.meta) : '';
+      meta.textContent = metaText;
+      meta.hidden = !metaText;
+    }
+    var errors = Array.isArray(report.errors) ? report.errors : [];
+    var list = $('switch-ruleset-url-errors');
+    if (list) {
+      renderRuleSetErrorList(list, errors);
+      list.hidden = errors.length === 0;
+    }
+  }
+
+  function setRuleUrlStatus(text, tone, code) {
+    setStatus('switch-ruleset-url-msg', text, tone);
+    var el = $('switch-ruleset-url-msg');
+    if (!el) return;
+    if (code) el.setAttribute('data-code', code);
+    else el.removeAttribute('data-code');
+  }
+
+  function setRuleUrlProgress(visible, text) {
+    var progress = $('switch-ruleset-url-progress');
+    if (progress) progress.hidden = !visible;
+    var label = $('switch-ruleset-url-progress-text');
+    if (label && text != null) label.textContent = text;
+    var btn = $('switch-ruleset-url-import');
+    if (btn) {
+      btn.setAttribute('aria-busy', visible ? 'true' : 'false');
+      btn.disabled = visible || !currentSwitchProfile();
+      btn.textContent = visible
+        ? (tr('switch.ruleset.urlImporting') || '正在导入…')
+        : (tr('switch.ruleset.urlImport') || '从地址导入');
+    }
+  }
+
+  function resetRuleSetUrlOutput() {
+    resetRuleUrlSummary();
+    setRuleUrlStatus('', '', '');
+    var input = $('switch-ruleset-url');
+    if (input) input.value = '';
+    var progress = $('switch-ruleset-url-progress');
+    if (progress) progress.hidden = true;
+  }
+
   function resetRuleSetOutput() {
     state.ruleImportProfile = null;
     state.ruleExportFormat = '';
@@ -1321,6 +1463,8 @@
     if (exportText) exportText.value = '';
     setStatus('switch-ruleset-msg', '', '');
     setStatus('switch-ruleset-export-msg', '', '');
+    // t7：切换情景模式时同步清空 URL 导入的地址、进度、摘要与提示。
+    resetRuleSetUrlOutput();
   }
 
   // 当前选中 SwitchProfile 变化时：目标代理下拉回到该 profile 的兜底代理；
@@ -1328,6 +1472,7 @@
   function syncRuleSetPanel() {
     var sp = currentSwitchProfile();
     var hasProfile = !!sp;
+    var ruleImportBusy = state.ruleImportBusy || state.ruleUrlImportBusy;
     var target = $('switch-ruleset-default-target');
     if (target) {
       if (hasProfile) {
@@ -1335,25 +1480,29 @@
           ? target.value
           : (sp.defaultProfileName || 'direct');
         fillProfileOptions(target, preferred);
+        target.disabled = ruleImportBusy;
       } else {
         target.textContent = '';
         target.disabled = true;
       }
     }
-    if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = !hasProfile || state.ruleImportBusy;
+    var defaultProfileEl = $('switch-ruleset-url-default-profile');
+    if (defaultProfileEl) defaultProfileEl.textContent = hasProfile ? (sp.defaultProfileName || '—') : '—';
+    if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = !hasProfile || ruleImportBusy;
+    if ($('switch-ruleset-url-import')) $('switch-ruleset-url-import').disabled = !hasProfile || ruleImportBusy;
     if ($('switch-ruleset-export')) $('switch-ruleset-export').disabled = !hasProfile || state.ruleExportBusy;
     if ($('switch-ruleset-copy')) $('switch-ruleset-copy').disabled = !hasProfile;
     if ($('switch-ruleset-download')) $('switch-ruleset-download').disabled = !hasProfile;
-    if ($('switch-ruleset-format')) $('switch-ruleset-format').disabled = !hasProfile;
-    if ($('switch-ruleset-mode')) $('switch-ruleset-mode').disabled = !hasProfile;
-    if ($('switch-ruleset-invalid')) $('switch-ruleset-invalid').disabled = !hasProfile;
+    if ($('switch-ruleset-format')) $('switch-ruleset-format').disabled = !hasProfile || ruleImportBusy;
+    if ($('switch-ruleset-mode')) $('switch-ruleset-mode').disabled = !hasProfile || ruleImportBusy;
+    if ($('switch-ruleset-invalid')) $('switch-ruleset-invalid').disabled = !hasProfile || ruleImportBusy;
     if ($('switch-ruleset-export-format')) $('switch-ruleset-export-format').disabled = !hasProfile;
     if (hasProfile) state.ruleImportProfile = sp.name;
     else state.ruleImportProfile = null;
   }
 
   async function importRuleSetFromUi() {
-    if (state.ruleImportBusy) return;
+    if (state.ruleImportBusy || state.ruleUrlImportBusy) return;
     var sp = currentSwitchProfile();
     if (!sp) {
       setStatus('switch-ruleset-msg', tr('switch.ruleset.noProfile') || '请先选择一个自动切换情景模式。', 'err');
@@ -1385,6 +1534,7 @@
     if (defaultTarget) payload.defaultTarget = defaultTarget;
     state.ruleImportBusy = true;
     if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = true;
+    if ($('switch-ruleset-url-import')) $('switch-ruleset-url-import').disabled = true;
     setStatus('switch-ruleset-msg', tr('switch.ruleset.importing') || '正在导入规则集…', '');
     try {
       var result = (await send('importSwitchRules', sp.name, payload)) || {};
@@ -1415,6 +1565,104 @@
     } finally {
       state.ruleImportBusy = false;
       if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = !currentSwitchProfile();
+      if ($('switch-ruleset-url-import')) $('switch-ruleset-url-import').disabled = !currentSwitchProfile();
+      syncRuleSetPanel();
+    }
+  }
+
+  // t7：从仓库地址（https）导入规则集。复用同一张卡片的模式（合并/替换）与目标代理下拉；
+  // 替换前确认；URL 导入不传 strict，后台默认容错并报告无法表达的规则；失败时原规则保持不变。
+  async function importRuleSetFromUrlFromUi() {
+    if (state.ruleUrlImportBusy || state.ruleImportBusy) return;
+    var sp = currentSwitchProfile();
+    if (!sp) {
+      setRuleUrlStatus(tr('switch.ruleset.noProfile') || '请先选择一个自动切换情景模式。', 'err', '');
+      return;
+    }
+    var urlEl = $('switch-ruleset-url');
+    var url = urlEl ? String(urlEl.value || '').trim() : '';
+    if (!url) {
+      setRuleUrlStatus(tr('switch.ruleset.urlEmpty') || '请先粘贴规则集地址（仅支持 https）。', 'err', 'EMPTY_URL');
+      if (urlEl && urlEl.focus) urlEl.focus();
+      return;
+    }
+    var mode = $('switch-ruleset-mode') ? ($('switch-ruleset-mode').value || 'merge') : 'merge';
+    var targetEl = $('switch-ruleset-default-target');
+    var defaultTarget = targetEl ? String(targetEl.value || '') : '';
+    // 替换模式会清空旧规则：先确认；取消时不发消息、不改状态、不触碰规则。
+    if (mode === 'replace') {
+      var count = (sp.rules || []).length;
+      var confirmText = tr('switch.ruleset.confirmReplaceUrl', { name: sp.name, count: count })
+        || ('替换模式会清空「' + sp.name + '」当前的 ' + count + ' 条规则，并替换为从地址导入的规则。确定继续吗？');
+      if (!askConfirm(confirmText)) {
+        setRuleUrlStatus(tr('switch.ruleset.replaceCancelled') || '已取消导入：替换模式需要确认。', '', '');
+        return;
+      }
+    }
+    var payload = { mode: mode };
+    if (defaultTarget) payload.defaultTarget = defaultTarget;
+    // 注意：不传 strict —— URL 导入默认容错（无法表达的规则逐条报告，其余照常导入）。
+    state.ruleUrlImportBusy = true;
+    resetRuleUrlSummary();
+    setRuleUrlStatus('', '', '');
+    if ($('switch-ruleset-url-import')) $('switch-ruleset-url-import').disabled = true;
+    if ($('switch-ruleset-import')) $('switch-ruleset-import').disabled = true;
+    if ($('switch-ruleset-mode')) $('switch-ruleset-mode').disabled = true;
+    if (targetEl) targetEl.disabled = true;
+    setRuleUrlProgress(true, tr('switch.ruleset.urlLoading') || '正在从地址下载并解析规则集…');
+    try {
+      var result = (await send('importRulesFromUrl', sp.name, url, payload)) || {};
+      var formatLabel = ruleSetUrlFormatLabel(result);
+      var total = Number(result.total);
+      if (!isFinite(total)) total = 0;
+      var added = Number(result.added) || 0;
+      var duplicates = Number(result.duplicates) || 0;
+      var skipped = Number(result.skipped);
+      if (!isFinite(skipped)) skipped = Number(result.unexpressible) || 0;
+      var errors = Array.isArray(result.errors) ? result.errors : [];
+      renderRuleUrlSummary({
+        state: 'ok',
+        formatLabel: formatLabel,
+        total: total,
+        added: added,
+        duplicates: duplicates,
+        skipped: skipped,
+        errors: errors,
+        meta: ruleSetUrlMeta(result)
+      });
+      var message;
+      if (added > 0) {
+        message = tr('switch.ruleset.urlImported', {
+          total: total, added: added, duplicates: duplicates, skipped: skipped, format: formatLabel
+        }) || ('已从地址导入：共 ' + total + ' 条规则（' + formatLabel + '），新增 ' + added + ' 条，重复 ' + duplicates + ' 条，跳过/无法表达 ' + skipped + ' 条。');
+      } else {
+        message = tr('switch.ruleset.urlImportNoChange', {
+          total: total, duplicates: duplicates, skipped: skipped, format: formatLabel
+        }) || ('没有新增规则：共 ' + total + ' 条规则（' + formatLabel + '），重复 ' + duplicates + ' 条，跳过/无法表达 ' + skipped + ' 条。');
+      }
+      // 导入成功后重渲染规则表与计数（loadSwitchProfiles → renderSwitchProfiles → renderSwitchRules）。
+      await loadSwitchProfiles();
+      setRuleUrlStatus(message, errors.length ? '' : (added > 0 ? 'ok' : ''), '');
+    } catch (error) {
+      // 后台原子写入：失败时原 profile/规则/revision 不变；这里只展示原因，不刷新或改写规则表。
+      var failedCode = ruleSetUrlErrorCode(error);
+      var failedErrors = (error && Array.isArray(error.errors)) ? error.errors.slice() : [];
+      if (!failedErrors.length && error && error.line != null) {
+        failedErrors.push({ line: error.line, reason: error.reason, code: error.code || error.name, message: error.message });
+      }
+      if (failedErrors.length) {
+        renderRuleUrlSummary({
+          state: 'error', formatLabel: '—', total: 0, added: 0, duplicates: 0,
+          skipped: failedErrors.length, errors: failedErrors, meta: ''
+        });
+      } else {
+        resetRuleUrlSummary();
+      }
+      setRuleUrlStatus(ruleSetUrlErrorMessage(error), 'err', failedCode || 'ERROR');
+    } finally {
+      state.ruleUrlImportBusy = false;
+      setRuleUrlProgress(false, '');
+      syncRuleSetPanel();
     }
   }
 
@@ -1538,6 +1786,13 @@
 
   function bindRuleSetUi() {
     if ($('switch-ruleset-import')) $('switch-ruleset-import').addEventListener('click', importRuleSetFromUi);
+    if ($('switch-ruleset-url-import')) $('switch-ruleset-url-import').addEventListener('click', importRuleSetFromUrlFromUi);
+    if ($('switch-ruleset-url')) $('switch-ruleset-url').addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        importRuleSetFromUrlFromUi();
+      }
+    });
     if ($('switch-ruleset-export')) $('switch-ruleset-export').addEventListener('click', exportRuleSetFromUi);
     if ($('switch-ruleset-copy')) $('switch-ruleset-copy').addEventListener('click', copyRuleSetExport);
     if ($('switch-ruleset-download')) $('switch-ruleset-download').addEventListener('click', downloadRuleSetExport);
@@ -4137,7 +4392,6 @@
       state.signals = await send('getSignalSpoofConfig');
       fillSignals(state.signals);
       updateGeoCoverageStatuses();
-      await loadDebuggerOptions();
     } catch (error) {
       setStatus('signals-msg', error.message || '读取信号设置失败', 'err');
     }
@@ -4178,111 +4432,6 @@
         return;
       }
       setStatus('signals-msg', error.message || '保存失败', 'err');
-    }
-  }
-
-  // ---- P2-GEO-01：引擎级时区（Chrome debugger / CDP） ----
-  // 帮助条文案键名沿用计划中的 i18n key；本页 UI 为中文直写，其他语言回退由浏览器处理。
-  var DEBUGGER_BANNER_TEXT = {
-    debuggerBannerHelp_text: '引擎级时区需要 Chrome 的调试器权限。开启后，浏览器顶部会持续显示「已开始调试此浏览器」提示条；这是浏览器行为，关闭此开关后提示即消失。该功能仅覆盖时区，地理位置、语言与 WebRTC 仍由注入层伪装。',
-    debuggerBannerHelp_link: '了解详情',
-    debuggerBannerHelp_closeAria: '关闭引擎级时区帮助提示'
-  };
-  window.OmegaGeoSpoofDebuggerText = DEBUGGER_BANNER_TEXT;
-
-  function permissionCall(method, permissions) {
-    return new Promise(function (resolve) {
-      var api = (typeof chrome !== 'undefined' && chrome.permissions) ? chrome.permissions : null;
-      if (!api || typeof api[method] !== 'function') { resolve(null); return; }
-      var settled = false;
-      function done(value) {
-        if (settled) return;
-        settled = true;
-        resolve(value === true);
-      }
-      try {
-        var ret = api[method]({ permissions: permissions }, function (granted) { done(granted === true); });
-        if (ret && typeof ret.then === 'function') {
-          ret.then(done, function () { done(false); });
-        }
-      } catch (e) { done(false); }
-    });
-  }
-
-  async function updateGeoDebuggerConfig(patch) {
-    // setGeoSpoofConfig 的 enabled 等字段是无条件写入的，因此必须提交完整当前配置合并补丁。
-    var cfg = await send('getGeoSpoofConfig');
-    var merged = {};
-    Object.keys(cfg || {}).forEach(function (key) { merged[key] = cfg[key]; });
-    Object.keys(patch || {}).forEach(function (key) { merged[key] = patch[key]; });
-    return await send('setGeoSpoofConfig', merged);
-  }
-
-  function fillDebuggerOptions(cfg) {
-    cfg = cfg || {};
-    var checkbox = $('geo-debugger-enabled');
-    if (!checkbox) return;
-    checkbox.checked = cfg.debuggerModeEnabled === true;
-    var help = $('geo-debugger-help');
-    if (help) help.hidden = cfg.debuggerBannerHelpDismissed === true;
-    if ($('geo-debugger-help-text')) $('geo-debugger-help-text').textContent = DEBUGGER_BANNER_TEXT.debuggerBannerHelp_text;
-    if ($('geo-debugger-help-link')) $('geo-debugger-help-link').textContent = DEBUGGER_BANNER_TEXT.debuggerBannerHelp_link;
-    if ($('geo-debugger-help-dismiss')) $('geo-debugger-help-dismiss').setAttribute('aria-label', DEBUGGER_BANNER_TEXT.debuggerBannerHelp_closeAria);
-    var msg = $('geo-debugger-msg');
-    if (!msg) return;
-    msg.className = 'msg status-row';
-    if (cfg.debuggerModeEnabled !== true) {
-      msg.textContent = '引擎级时区未启用（HTTP 时间头与 DNS 层不在范围）';
-    } else if (cfg.enabled !== true) {
-      msg.textContent = '引擎级时区已开启，但位置伪装总开关未打开；开启位置伪装后生效。';
-    } else {
-      msg.textContent = '引擎级时区已启用；浏览器顶部会显示「已开始调试此浏览器」，关闭此开关后提示消失。';
-    }
-  }
-
-  async function loadDebuggerOptions() {
-    try {
-      var cfg = await send('getGeoSpoofConfig');
-      fillDebuggerOptions(cfg);
-    } catch (error) {
-      setStatus('geo-debugger-msg', error.message || '读取引擎级时区设置失败', 'err');
-    }
-  }
-
-  async function saveDebuggerMode(enabled) {
-    var permissionNote = '';
-    if (enabled) {
-      // webNavigation 是可选权限：仅在用户开启引擎级时区时按需申请；拒绝不影响根时区，自动回退 tabs.onUpdated。
-      var granted = await permissionCall('contains', ['webNavigation']);
-      if (granted === false) granted = await permissionCall('request', ['webNavigation']);
-      if (granted === false) permissionNote = '（webNavigation 未授权，已回退到 tabs.onUpdated）';
-    }
-    try {
-      var saved = await updateGeoDebuggerConfig({ debuggerModeEnabled: enabled === true });
-      state.geoSpoof = saved;
-      fillDebuggerOptions(saved);
-      if (!enabled) {
-        // 关闭时归还可选权限；失败不影响关闭结果。
-        permissionCall('remove', ['webNavigation']);
-      }
-      setStatus('geo-debugger-msg',
-        (enabled ? '已开启引擎级时区，刷新网页或重新打开标签后生效' : '已关闭引擎级时区，恢复注入层时区伪装') + permissionNote,
-        'ok');
-    } catch (error) {
-      try { fillDebuggerOptions(await send('getGeoSpoofConfig')); } catch (e) { /* ignore */ }
-      setStatus('geo-debugger-msg', (error.message || '保存失败') + '（引擎级时区未更改）', 'err');
-    }
-  }
-
-  async function dismissDebuggerHelp() {
-    try {
-      var saved = await updateGeoDebuggerConfig({ debuggerBannerHelpDismissed: true });
-      state.geoSpoof = saved;
-      fillDebuggerOptions(saved);
-      if ($('geo-debugger-help')) $('geo-debugger-help').hidden = true;
-      setStatus('geo-debugger-msg', saved.debuggerModeEnabled === true ? '已关闭帮助提示；引擎级时区保持开启' : '已关闭帮助提示', 'ok');
-    } catch (error) {
-      setStatus('geo-debugger-msg', '保存帮助提示状态失败：' + (error.message || ''), 'err');
     }
   }
 
@@ -4764,8 +4913,7 @@
       if (changes.geoSpoof) {
         state.geoSpoof = changes.geoSpoof.newValue || null;
         fillGeoSpoof(state.geoSpoof);
-        fillDebuggerOptions(state.geoSpoof);
-        renderFavorites();
+          renderFavorites();
         syncFavoriteStar();
       }
       if (changes.signalSpoof) {
@@ -5321,12 +5469,6 @@
       renderScopeWarnings(validateScopeTokens(this.value.split(/\r?\n/)));
     });
     $('signals-save').addEventListener('click', saveSignals);
-    if ($('geo-debugger-enabled')) {
-      $('geo-debugger-enabled').addEventListener('change', function () { saveDebuggerMode(this.checked); });
-    }
-    if ($('geo-debugger-help-dismiss')) {
-      $('geo-debugger-help-dismiss').addEventListener('click', dismissDebuggerHelp);
-    }
     // P3-GEO-02：VPN 同步控件（独立绑定块）。
     bindSyncUi();
     bindVpnSync();

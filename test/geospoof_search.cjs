@@ -637,7 +637,7 @@ describe('P2-GEO-04 Nominatim 城市搜索', function () {
       });
     });
 
-    it('#pane-about 含五条隐私边界文案（#about-privacy-boundaries）及六条能力边界', () => {
+    it('#pane-about 含五条隐私边界文案（#about-privacy-boundaries）及五条能力边界', () => {
       const privacy = doc.querySelectorAll('#about-privacy-boundaries li');
       expect(privacy.length).to.equal(5);
       const joined = Array.from(privacy).map((li) => li.textContent).join('\n');
@@ -645,10 +645,11 @@ describe('P2-GEO-04 Nominatim 城市搜索', function () {
         expect(joined).to.contain(phrase);
       });
       expect(doc.getElementById('about-privacy').textContent).to.contain('隐私边界');
-      expect(doc.querySelectorAll('#about-boundaries li').length).to.equal(6);
+      expect(doc.querySelectorAll('#about-boundaries li').length).to.equal(5);
       const boundaries = doc.getElementById('about-boundaries').textContent;
-      expect(boundaries).to.contain('debugger');
-      expect(boundaries).to.contain('Emulation.setTimezoneOverride');
+      expect(boundaries).to.not.contain('debugger');
+      expect(boundaries).to.not.contain('Emulation.setTimezoneOverride');
+      expect(boundaries).to.contain('Web Worker 与网络层看到的是浏览器真实时区');
       expect(boundaries).to.not.contain('当前 P1 版本不申请这些权限');
       const limitations = doc.getElementById('about-limitations').textContent;
       expect(limitations).to.contain('URL Worker');

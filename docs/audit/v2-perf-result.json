@@ -1,0 +1,650 @@
+{
+  "label": "optimized",
+  "startedAt": "2026-12-26T08:49:34.762Z",
+  "samples": 5,
+  "phases": {
+    "firstRun": {
+      "marksMs": {
+        "zeroInspectMenuControl": 14.8,
+        "zeroVpnSync": 40.9,
+        "zeroGeoFanout": 41,
+        "OmegaPac": 62.2,
+        "OmegaTarget": 81,
+        "OmegaTargetChromium": 86,
+        "drawOmega": 86,
+        "zeroBackground": 86
+      },
+      "heapBytes": {
+        "usedBeforeGC": 6345380,
+        "usedAfterGC": 5250596
+      },
+      "api": {
+        "contextMenus.removeAll": 1,
+        "contextMenus.create": 9,
+        "storage.session.get": 4,
+        "action.setBadgeText": 11,
+        "alarms.create": 3,
+        "storage.local.get": 2,
+        "storage.sync.get": 1,
+        "storage.local.clear": 1,
+        "storage.local.set": 2,
+        "action.setPopup": 1,
+        "contextMenus.update": 1,
+        "tabs.query": 2,
+        "action.setIcon": 10,
+        "action.setTitle": 10,
+        "dnr.updateDynamicRules": 1,
+        "runtime.getURL": 1,
+        "tabs.create": 1,
+        "alarms.clear": 1,
+        "tabs.get": 1
+      },
+      "timers": {
+        "timeoutsScheduled": 106,
+        "timeoutsFired": 62,
+        "timeoutsCleared": 44,
+        "intervalsCreated": 0,
+        "activeIntervals": 0,
+        "pendingTimeouts": 0
+      },
+      "errors": []
+    },
+    "geospoofOffPageLoad": {
+      "openHttpTabs": 3,
+      "framesInMainTab": 7,
+      "swWindowMs": 4573,
+      "swApiDuringLoad": {
+        "action.setBadgeText": 9,
+        "action.setIcon": 9,
+        "action.setTitle": 9,
+        "tabs.get": 3
+      },
+      "swMessagesDuringLoad": {},
+      "swTabMessagesDuringLoad": {},
+      "webRequestEventsDuringLoad": {
+        "onBeforeRequest": 26,
+        "onCompleted": 26,
+        "onHeadersReceived": 26
+      },
+      "timerStateAfterLoad": {
+        "intervalsCreated": 0,
+        "intervalsCleared": 0,
+        "activeIntervals": 0,
+        "intervalTicks": 0,
+        "intervalSites": {},
+        "pendingTimeouts": 0
+      }
+    },
+    "geospoofOffContentScript": {
+      "mainWorldFrames": 7,
+      "framesWithWorkerRelay": 0,
+      "framesWithWorkerPatched": 0,
+      "framesWithGeospoofConfigOrPageInjected": 0,
+      "perFrame": [
+        {
+          "origin": "http://127.0.0.1:13677",
+          "frameId": "1382BB14671B9C7140B0A368F75EEB5A",
+          "value": {
+            "relayGlobal": "undefined",
+            "workerPatched": false,
+            "configEl": false,
+            "injectedAttr": false
+          }
+        },
+        {
+          "origin": "http://127.0.0.1:13677",
+          "frameId": "4193FDC93B2E94B7ACB5DBFE0FE1D300",
+          "value": {
+            "relayGlobal": "undefined",
+            "workerPatched": false,
+            "configEl": false,
+            "injectedAttr": false
+          }
+        },
+        {
+          "origin": "http://127.0.0.1:13678",
+          "frameId": "51FFECCD0D372701EFA0CD1D8F0201FF",
+          "value": {
+            "relayGlobal": "undefined",
+            "workerPatched": false,
+            "configEl": false,
+            "injectedAttr": false
+          }
+        },
+        {
+          "origin": "http://127.0.0.1:13677",
+          "frameId": "51BAC8C3BC2C31665F0AD7864B09DC51",
+          "value": {
+            "relayGlobal": "undefined",
+            "workerPatched": false,
+            "configEl": false,
+            "injectedAttr": false
+          }
+        },
+        {
+          "origin": "http://127.0.0.1:13678",
+          "frameId": "BA80E27E7BCC8E76CC552DFFC91D5E33",
+          "value": {
+            "relayGlobal": "undefined",
+            "workerPatched": false,
+            "configEl": false,
+            "injectedAttr": false
+          }
+        },
+        {
+          "origin": "http://127.0.0.1:13677",
+          "frameId": "722B5DFE3A58667D45C61A48E4642FD9",
+          "value": {
+            "relayGlobal": "undefined",
+            "workerPatched": false,
+            "configEl": false,
+            "injectedAttr": false
+          }
+        },
+        {
+          "origin": "http://127.0.0.1:13678",
+          "frameId": "B0CB79E275E3CEE4F4150A78DF5AF597",
+          "value": {
+            "relayGlobal": "undefined",
+            "workerPatched": false,
+            "configEl": false,
+            "injectedAttr": false
+          }
+        }
+      ],
+      "pageMetrics": {
+        "TaskDuration": 0.057164,
+        "ScriptDuration": 0.005482,
+        "LayoutDuration": 0.000553,
+        "RecalcStyleDuration": 0.000759,
+        "JSHeapUsedSize": 6898568,
+        "Nodes": 226
+      }
+    },
+    "coldStart": {
+      "note": "每个样本先 Target.closeTarget 终止 SW，再从 options 页 chrome.runtime.sendMessage({method:getAll}) 唤醒；探针 t0 为 SW 新实例开始求值时刻。",
+      "samples": [
+        {
+          "wakeRoundTripMs": 199.3,
+          "wakeOk": true,
+          "marksMs": {
+            "zeroInspectMenuControl": 5.2,
+            "zeroVpnSync": 28.1,
+            "zeroGeoFanout": 28.2,
+            "OmegaPac": 40.5,
+            "OmegaTarget": 54.1,
+            "OmegaTargetChromium": 58.6,
+            "drawOmega": 58.6,
+            "zeroBackground": 58.8
+          },
+          "probeElapsedMs": 1493.9,
+          "heap": {
+            "usedBeforeGC": 6123668,
+            "usedAfterGC": 5067952
+          },
+          "api": {
+            "contextMenus.removeAll": 1,
+            "contextMenus.create": 9,
+            "storage.session.get": 3,
+            "action.setBadgeText": 4,
+            "storage.local.get": 1,
+            "action.setPopup": 1,
+            "contextMenus.update": 1,
+            "alarms.create": 2,
+            "tabs.query": 2,
+            "action.setIcon": 3,
+            "action.setTitle": 3,
+            "dnr.updateDynamicRules": 1,
+            "alarms.clear": 1
+          },
+          "messagesIn": {
+            "getAll": 1
+          },
+          "tabMessagesOut": {},
+          "storageGets": {
+            "session:ALL": 1,
+            "local:ALL": 1,
+            "session:tempProfileState": 1,
+            "session:geoSpoofPagesActive": 1
+          },
+          "storageSets": {},
+          "listeners": {
+            "runtimeOnMessage": 1,
+            "runtimeOnConnect": 2,
+            "runtimeOnConnectExternal": 1
+          },
+          "webRequestListeners": {
+            "onBeforeRequest": 1,
+            "onHeadersReceived": 1,
+            "onBeforeRedirect": 1,
+            "onCompleted": 1,
+            "onErrorOccurred": 1
+          },
+          "webRequestEvents": {},
+          "timers": {
+            "timeoutsScheduled": 33,
+            "timeoutsFired": 20,
+            "timeoutsCleared": 12,
+            "intervalsCreated": 0,
+            "activeIntervals": 0,
+            "pendingTimeouts": 1,
+            "intervalSites": {},
+            "timeoutSites": {
+              "omega_target.min.js:8967@1": 6,
+              "omega_target.min.js:8634@0": 24,
+              "omega_target.min.js:9028@1": 1,
+              "background.js:20@2000": 1,
+              "omega_target.min.js:292@100": 1
+            }
+          },
+          "errors": []
+        },
+        {
+          "wakeRoundTripMs": 175.6,
+          "wakeOk": true,
+          "marksMs": {
+            "zeroInspectMenuControl": 5.5,
+            "zeroVpnSync": 23.7,
+            "zeroGeoFanout": 23.8,
+            "OmegaPac": 36.5,
+            "OmegaTarget": 51.7,
+            "OmegaTargetChromium": 55.9,
+            "drawOmega": 55.9,
+            "zeroBackground": 56
+          },
+          "probeElapsedMs": 1501.4,
+          "heap": {
+            "usedBeforeGC": 6111464,
+            "usedAfterGC": 5068344
+          },
+          "api": {
+            "contextMenus.removeAll": 1,
+            "contextMenus.create": 9,
+            "storage.session.get": 3,
+            "action.setBadgeText": 4,
+            "storage.local.get": 1,
+            "action.setPopup": 1,
+            "contextMenus.update": 1,
+            "alarms.create": 2,
+            "tabs.query": 2,
+            "action.setIcon": 3,
+            "action.setTitle": 3,
+            "dnr.updateDynamicRules": 1,
+            "alarms.clear": 1
+          },
+          "messagesIn": {
+            "getAll": 1
+          },
+          "tabMessagesOut": {},
+          "storageGets": {
+            "session:ALL": 1,
+            "local:ALL": 1,
+            "session:tempProfileState": 1,
+            "session:geoSpoofPagesActive": 1
+          },
+          "storageSets": {},
+          "listeners": {
+            "runtimeOnMessage": 1,
+            "runtimeOnConnect": 2,
+            "runtimeOnConnectExternal": 1
+          },
+          "webRequestListeners": {
+            "onBeforeRequest": 1,
+            "onHeadersReceived": 1,
+            "onBeforeRedirect": 1,
+            "onCompleted": 1,
+            "onErrorOccurred": 1
+          },
+          "webRequestEvents": {},
+          "timers": {
+            "timeoutsScheduled": 31,
+            "timeoutsFired": 19,
+            "timeoutsCleared": 11,
+            "intervalsCreated": 0,
+            "activeIntervals": 0,
+            "pendingTimeouts": 1,
+            "intervalSites": {},
+            "timeoutSites": {
+              "omega_target.min.js:8967@1": 6,
+              "omega_target.min.js:8634@0": 22,
+              "omega_target.min.js:9028@1": 1,
+              "background.js:20@2000": 1,
+              "omega_target.min.js:292@100": 1
+            }
+          },
+          "errors": []
+        },
+        {
+          "wakeRoundTripMs": 156.9,
+          "wakeOk": true,
+          "marksMs": {
+            "zeroInspectMenuControl": 3.8,
+            "zeroVpnSync": 21.1,
+            "zeroGeoFanout": 21.2,
+            "OmegaPac": 34.7,
+            "OmegaTarget": 47.8,
+            "OmegaTargetChromium": 51.7,
+            "drawOmega": 51.7,
+            "zeroBackground": 51.7
+          },
+          "probeElapsedMs": 1478,
+          "heap": {
+            "usedBeforeGC": 6141652,
+            "usedAfterGC": 5066460
+          },
+          "api": {
+            "contextMenus.removeAll": 1,
+            "contextMenus.create": 9,
+            "storage.session.get": 3,
+            "action.setBadgeText": 4,
+            "storage.local.get": 1,
+            "action.setPopup": 1,
+            "contextMenus.update": 1,
+            "alarms.create": 2,
+            "tabs.query": 2,
+            "action.setIcon": 3,
+            "action.setTitle": 3,
+            "dnr.updateDynamicRules": 1,
+            "alarms.clear": 1
+          },
+          "messagesIn": {
+            "getAll": 1
+          },
+          "tabMessagesOut": {},
+          "storageGets": {
+            "session:ALL": 1,
+            "local:ALL": 1,
+            "session:tempProfileState": 1,
+            "session:geoSpoofPagesActive": 1
+          },
+          "storageSets": {},
+          "listeners": {
+            "runtimeOnMessage": 1,
+            "runtimeOnConnect": 2,
+            "runtimeOnConnectExternal": 1
+          },
+          "webRequestListeners": {
+            "onBeforeRequest": 1,
+            "onHeadersReceived": 1,
+            "onBeforeRedirect": 1,
+            "onCompleted": 1,
+            "onErrorOccurred": 1
+          },
+          "webRequestEvents": {},
+          "timers": {
+            "timeoutsScheduled": 35,
+            "timeoutsFired": 21,
+            "timeoutsCleared": 13,
+            "intervalsCreated": 0,
+            "activeIntervals": 0,
+            "pendingTimeouts": 1,
+            "intervalSites": {},
+            "timeoutSites": {
+              "omega_target.min.js:8967@1": 6,
+              "omega_target.min.js:8634@0": 26,
+              "omega_target.min.js:9028@1": 1,
+              "background.js:20@2000": 1,
+              "omega_target.min.js:292@100": 1
+            }
+          },
+          "errors": []
+        },
+        {
+          "wakeRoundTripMs": 169.8,
+          "wakeOk": true,
+          "marksMs": {
+            "zeroInspectMenuControl": 7.3,
+            "zeroVpnSync": 27.4,
+            "zeroGeoFanout": 27.4,
+            "OmegaPac": 38.7,
+            "OmegaTarget": 52.2,
+            "OmegaTargetChromium": 56.9,
+            "drawOmega": 56.9,
+            "zeroBackground": 57.1
+          },
+          "probeElapsedMs": 1494.1,
+          "heap": {
+            "usedBeforeGC": 6133372,
+            "usedAfterGC": 5064652
+          },
+          "api": {
+            "contextMenus.removeAll": 1,
+            "contextMenus.create": 9,
+            "storage.session.get": 3,
+            "action.setBadgeText": 4,
+            "storage.local.get": 1,
+            "action.setPopup": 1,
+            "contextMenus.update": 1,
+            "alarms.create": 2,
+            "tabs.query": 2,
+            "action.setIcon": 3,
+            "action.setTitle": 3,
+            "dnr.updateDynamicRules": 1,
+            "alarms.clear": 1
+          },
+          "messagesIn": {
+            "getAll": 1
+          },
+          "tabMessagesOut": {},
+          "storageGets": {
+            "session:ALL": 1,
+            "local:ALL": 1,
+            "session:tempProfileState": 1,
+            "session:geoSpoofPagesActive": 1
+          },
+          "storageSets": {},
+          "listeners": {
+            "runtimeOnMessage": 1,
+            "runtimeOnConnect": 2,
+            "runtimeOnConnectExternal": 1
+          },
+          "webRequestListeners": {
+            "onBeforeRequest": 1,
+            "onHeadersReceived": 1,
+            "onBeforeRedirect": 1,
+            "onCompleted": 1,
+            "onErrorOccurred": 1
+          },
+          "webRequestEvents": {},
+          "timers": {
+            "timeoutsScheduled": 29,
+            "timeoutsFired": 18,
+            "timeoutsCleared": 10,
+            "intervalsCreated": 0,
+            "activeIntervals": 0,
+            "pendingTimeouts": 1,
+            "intervalSites": {},
+            "timeoutSites": {
+              "omega_target.min.js:8967@1": 6,
+              "omega_target.min.js:8634@0": 20,
+              "omega_target.min.js:9028@1": 1,
+              "background.js:20@2000": 1,
+              "omega_target.min.js:292@100": 1
+            }
+          },
+          "errors": []
+        },
+        {
+          "wakeRoundTripMs": 178.2,
+          "wakeOk": true,
+          "marksMs": {
+            "zeroInspectMenuControl": 5.7,
+            "zeroVpnSync": 25.4,
+            "zeroGeoFanout": 25.4,
+            "OmegaPac": 38.4,
+            "OmegaTarget": 51.1,
+            "OmegaTargetChromium": 55.2,
+            "drawOmega": 55.2,
+            "zeroBackground": 55.4
+          },
+          "probeElapsedMs": 1490.9,
+          "heap": {
+            "usedBeforeGC": 6100816,
+            "usedAfterGC": 5063528
+          },
+          "api": {
+            "contextMenus.removeAll": 1,
+            "contextMenus.create": 9,
+            "storage.session.get": 3,
+            "action.setBadgeText": 4,
+            "storage.local.get": 1,
+            "action.setPopup": 1,
+            "contextMenus.update": 1,
+            "alarms.create": 2,
+            "tabs.query": 2,
+            "action.setIcon": 3,
+            "action.setTitle": 3,
+            "dnr.updateDynamicRules": 1,
+            "alarms.clear": 1
+          },
+          "messagesIn": {
+            "getAll": 1
+          },
+          "tabMessagesOut": {},
+          "storageGets": {
+            "session:ALL": 1,
+            "local:ALL": 1,
+            "session:tempProfileState": 1,
+            "session:geoSpoofPagesActive": 1
+          },
+          "storageSets": {},
+          "listeners": {
+            "runtimeOnMessage": 1,
+            "runtimeOnConnect": 2,
+            "runtimeOnConnectExternal": 1
+          },
+          "webRequestListeners": {
+            "onBeforeRequest": 1,
+            "onHeadersReceived": 1,
+            "onBeforeRedirect": 1,
+            "onCompleted": 1,
+            "onErrorOccurred": 1
+          },
+          "webRequestEvents": {},
+          "timers": {
+            "timeoutsScheduled": 31,
+            "timeoutsFired": 19,
+            "timeoutsCleared": 11,
+            "intervalsCreated": 0,
+            "activeIntervals": 0,
+            "pendingTimeouts": 1,
+            "intervalSites": {},
+            "timeoutSites": {
+              "omega_target.min.js:8967@1": 6,
+              "omega_target.min.js:8634@0": 22,
+              "omega_target.min.js:9028@1": 1,
+              "background.js:20@2000": 1,
+              "omega_target.min.js:292@100": 1
+            }
+          },
+          "errors": []
+        }
+      ],
+      "summary": {
+        "wakeRoundTripMsMedian": 175.6,
+        "wakeRoundTripMsAll": [
+          199.3,
+          175.6,
+          156.9,
+          169.8,
+          178.2
+        ],
+        "zeroBackgroundMarkMsMedian": 56,
+        "zeroBackgroundMarkMsAll": [
+          58.8,
+          56,
+          51.7,
+          57.1,
+          55.4
+        ],
+        "heapUsedAfterGCMedianBytes": 5066460,
+        "heapUsedAfterGCAllBytes": [
+          5067952,
+          5068344,
+          5066460,
+          5064652,
+          5063528
+        ],
+        "avgApiPerColdStart": {
+          "action.setBadgeText": 4,
+          "action.setIcon": 3,
+          "action.setPopup": 1,
+          "action.setTitle": 3,
+          "alarms.clear": 1,
+          "alarms.create": 2,
+          "contextMenus.create": 9,
+          "contextMenus.removeAll": 1,
+          "contextMenus.update": 1,
+          "dnr.updateDynamicRules": 1,
+          "storage.local.get": 1,
+          "storage.session.get": 3,
+          "tabs.query": 2
+        },
+        "avgTabMessagesPerColdStart": 0,
+        "sampleTabMessages": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "slowRequestTimers": {
+      "note": "新标签页 /slow-page 含一个 8s 才回响应头的图片；600ms/3100ms/9000ms 三个时点读取 SW 定时器状态。",
+      "at600ms": {
+        "intervalsCreated": 0,
+        "intervalsCleared": 0,
+        "activeIntervals": 0,
+        "intervalTicks": 0,
+        "intervalSites": {},
+        "pendingTimeouts": 2,
+        "timeoutsScheduled": 48,
+        "timeoutsFired": 28
+      },
+      "at3100ms": {
+        "atMs": 2517,
+        "timers": {
+          "intervalsCreated": 0,
+          "intervalsCleared": 0,
+          "activeIntervals": 0,
+          "intervalTicks": 0,
+          "intervalSites": {},
+          "pendingTimeouts": 1,
+          "timeoutsScheduled": 51,
+          "timeoutsFired": 32
+        },
+        "webRequestEvents": {
+          "onBeforeRequest": 5,
+          "onHeadersReceived": 4,
+          "onCompleted": 4
+        }
+      },
+      "afterCompletionAndIdle": {
+        "atMs": 9014,
+        "timers": {
+          "intervalsCreated": 0,
+          "intervalsCleared": 0,
+          "activeIntervals": 0,
+          "intervalTicks": 0,
+          "intervalSites": {},
+          "pendingTimeouts": 0,
+          "timeoutsScheduled": 54,
+          "timeoutsFired": 35
+        },
+        "liveTimeouts": [],
+        "webRequestEvents": {
+          "onBeforeRequest": 5,
+          "onHeadersReceived": 5,
+          "onCompleted": 5
+        }
+      }
+    }
+  },
+  "chrome": "Chrome/159.0.8154.108",
+  "extensionId": "gdknpmfghmdnbbmpepkmpghankicdpae",
+  "errors": {
+    "probe": []
+  },
+  "finishedAt": "2026-12-26T08:50:08.112Z"
+}

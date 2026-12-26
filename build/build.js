@@ -38,8 +38,7 @@ const compile = (coffeePath, outName) => {
 };
 compile(path.join(extCoffeeDir,'background_preload.coffee'), 'background_preload.js');
 compile(path.join(extCoffeeDir,'omega_debug.coffee'), 'omega_debug.js');
-// P2-GEO-01：引擎级时区（chrome.debugger / CDP）；独立编译，由 x-background.js 在 background.js 前加载。
-compile(path.join(extCoffeeDir,'geo_debugger.coffee'), 'geo_debugger.js');
+// v2：chrome.debugger 引擎级时区已彻底移除（不再编译 geo_debugger.coffee）。
 // P3-GEO-02：VPN 同步（公网 IP / 地理定位 / 九步闸门）；独立编译，由 x-background.js 在 background.js 前加载。
 compile(path.join(extCoffeeDir,'vpn_sync.coffee'), 'vpn_sync.js');
 // T11（GEO F1/F2）：已打开标签页热更新广播 + 一次性精度节拍钟；x-background.js 在 background.js 前加载。
@@ -90,9 +89,10 @@ function buildBundle(pkgDir, entry, aliasName, standalone, outName) {
     for (const d of ['compare-versions','idb-keyval','moment','csso','fake-indexeddb','iframeResizer']) {
       copyDir(path.join(ZD,d), path.join(libDst,d));
     }
-    // script.js 桩（popup-iframe 用 $script；缺失时提供最小加载器）
-    mkdirp(path.join(libDst,'script.js'));
-    fs.writeFileSync(path.join(libDst,'script.js','script.min.js'),
+    // script.js 桩：overlay/popup-iframe.html 引用的是 ./lib/script.js/script.min.js，
+    // 旧版写到 lib/zero-dependencies 下会 404 导致 `$script is not defined`。
+    mkdirp(path.join(DIST,'lib','script.js'));
+    fs.writeFileSync(path.join(DIST,'lib','script.js','script.min.js'),
       "window.\$script=function(src,id,cb){var s=document.createElement('script');s.src=src;if(id)s.id=id;s.onload=function(){cb&&cb();};document.body.appendChild(s);};\n");
 
     // ---------- 6. 图标 ----------

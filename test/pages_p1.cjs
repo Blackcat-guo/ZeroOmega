@@ -441,11 +441,11 @@ describe('P1 新增页面与弹窗补充（jsdom）', function () {
       const doc = dom.window.document;
       await waitFor(() => doc.getElementById('site-host').textContent === 'example.com', '弹窗未完成初始化');
       await waitFor(() => doc.getElementById('request-error').hidden === false, '失败资源提示未显示');
-      expect(doc.getElementById('request-error-count').textContent).to.equal('2个资源未加载');
+      expect(doc.getElementById('request-error-count').textContent).to.equal('2 个外部资源加载失败');
       expect(doc.getElementById('request-error').getAttribute('data-error-count')).to.equal('2');
-      expect(doc.getElementById('request-error-heading').textContent).to.equal('加载失败的资源列表');
-      expect(doc.getElementById('request-error-warning').textContent).to.contain('部分资源加载失败');
-      expect(doc.getElementById('request-error-help').textContent).to.contain('并非由 ZeroOmega 自身导致');
+      expect(doc.getElementById('request-error-heading').textContent).to.equal('部分外部资源未成功加载');
+      expect(doc.getElementById('request-error-warning').textContent).to.contain('外部资源');
+      expect(doc.getElementById('request-error-help').textContent).to.contain('不代表站点代理或扩展失效');
       expect(doc.getElementById('configure-monitor').textContent).to.equal('设置网络检测选项');
       expect(doc.getElementById('request-error-cannot').hidden).to.equal(true);
 
@@ -458,7 +458,7 @@ describe('P1 新增页面与弹窗补充（jsdom）', function () {
       port.emit({ errorCount: 4, summary });
       await waitFor(() => doc.querySelectorAll('#request-error-domains li.domain-row').length === 2,
         '失败域名列表未渲染');
-      expect(doc.getElementById('request-error-count').textContent).to.equal('4个资源未加载');
+      expect(doc.getElementById('request-error-count').textContent).to.equal('4 个外部资源加载失败');
       const rows = doc.querySelectorAll('#request-error-domains li.domain-row');
       expect(rows[0].getAttribute('data-domain')).to.equal('cdn.example.net');
       expect(rows[0].textContent).to.contain('失败 3 次');

@@ -51,7 +51,7 @@ module.exports = class ExternalApi
             reason = 'upgrade'
           @options.setProxyNotControllable reason, {text: 'X', color: '#5ab432'}
         #chrome.action.setPopup?({popup: 'popup/index.html'})
-        chrome.action.setPopup?({popup: 'popup-iframe.html'})
+        chrome.action.setPopup?({popup: globalThis.POPUPHTMLURL ? 'popup/index.html'})
         port.postMessage({action: 'state', state: 'disabled'})
       when 'enable'
         @reenable()

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title data-i18n="app.title">ZeroOmega · 站点代理与位置伪装</title>
+<title data-i18n="app.title">OmegaGeo · 站点代理与位置伪装</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -69,7 +69,8 @@
   }
   :root[data-theme="light"] { color-scheme: light; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; height: 100%; }
+  /* 桌面端只允许右侧内容区滚动：html/body 不再产生第二条外层滚动条。 */
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
   body {
     display: flex;
     background: var(--bg);
@@ -143,14 +144,14 @@
   .pane-head p { margin: 8px 0 0; max-width: 60ch; font-size: 13.5px; color: var(--fg-secondary); }
 
   .card {
-    background: var(--bg-elev);
+    /* 内容卡片用不透明表面（与 macOS 设置的分组列表一致）：半透明玻璃只用于侧栏与浮层，
+       否则滚动文字会从卡片下方透出，降低可读性。 */
+    background: var(--bg-solid);
     border: 1px solid var(--card-border);
-    border-radius: 18px;
+    border-radius: 16px;
     padding: 20px;
     margin-bottom: 16px;
-    box-shadow: var(--shadow);
-    -webkit-backdrop-filter: var(--blur);
-    backdrop-filter: var(--blur);
+    box-shadow: var(--shadow-soft), 0 1px 1px rgba(0, 0, 0, .02);
   }
   .card h3 { margin: 0 0 14px; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
   .card h4 { margin: 18px 0 10px; font-size: 13px; font-weight: 600; color: var(--fg-secondary); }
@@ -179,13 +180,13 @@
   .swatch-default { background: repeating-linear-gradient(45deg, var(--fill-soft), var(--fill-soft) 4px, var(--bg-elev) 4px, var(--bg-elev) 8px); }
   .swatch-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-  input[type="text"], input[type="search"], input[type="number"], input[type="password"], select, textarea {
+  input[type="text"], input[type="search"], input[type="url"], input[type="number"], input[type="password"], select, textarea {
     width: 100%;
     height: 40px;
     padding: 8px 12px;
     border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--bg-elev);
+    border-radius: 11px;
+    background: var(--bg-solid);
     color: var(--fg);
     font: inherit;
     font-size: 15px;
@@ -300,10 +301,6 @@
   button.ghost { border-color: transparent; background: none; color: var(--blue); padding: 4px 6px; }
 
   .msg { margin: 0; font-size: 12px; color: var(--fg-secondary); }
-  .geo-debugger-help { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 149, 0, .12); color: var(--fg-secondary); font-size: 12.5px; line-height: 1.55; }
-  .geo-debugger-help[hidden] { display: none; }
-  .geo-debugger-help a { color: var(--blue); white-space: nowrap; }
-  .geo-debugger-help button { margin-left: auto; flex: none; border: 0; background: transparent; color: var(--blue); cursor: pointer; font-size: 12px; padding: 0; }
   .msg:empty { display: none; }
   .msg.ok { color: var(--green); }
   .msg.err { color: var(--red); }
@@ -317,6 +314,22 @@
   .ruleset-errors li { overflow-wrap: anywhere; }
   .ruleset-errors li + li { margin-top: 2px; }
   .ruleset-divider { border: 0; border-top: 1px solid var(--line); margin: 18px 0 14px; }
+  /* t7：从仓库地址（https）导入规则集。 */
+  .ruleset-url-block > h4 { margin: 16px 0 8px; color: var(--fg); font-size: 13px; font-weight: 650; letter-spacing: -.01em; }
+  .ruleset-url-lead { margin: 0 0 12px; }
+  #switch-ruleset-url { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+  .ruleset-url-default { margin: 0 0 2px; font-size: 12.5px; color: var(--fg-secondary); line-height: 1.55; }
+  .ruleset-url-default code { padding: 1px 6px; border-radius: 6px; background: var(--fill-soft); color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 600; }
+  .ruleset-progress { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 9px 12px; border-radius: 10px; background: rgba(0, 122, 255, .08); color: var(--blue); font-size: 12.5px; }
+  .ruleset-progress[hidden] { display: none; }
+  .ruleset-spinner { flex: none; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: ruleset-spin .7s linear infinite; }
+  @keyframes ruleset-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .ruleset-spinner { animation: none; } }
+  #switch-ruleset-url-summary { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--fill-soft); }
+  #switch-ruleset-url-summary[data-state="error"] { border-color: rgba(255, 59, 48, .28); }
+  #switch-ruleset-url-summary .ruleset-stats { margin-top: 0; }
+  #switch-ruleset-url-meta { margin: 8px 0 0; overflow-wrap: anywhere; }
+  #switch-ruleset-url-errors { margin-top: 10px; }
 
   .table-wrap {
     overflow-x: auto;
@@ -413,8 +426,9 @@
   [hidden] { display: none !important; }
 
   /* P1-ZO-17：输入框清除按钮 / P1-ZO-07：快捷切换排序 */
-  .pane-head h2:focus { outline: none; }
-  .pane-head h2:focus-visible { outline: 2px solid var(--blue); outline-offset: 4px; border-radius: 6px; }
+  /* 面板标题由脚本在切换页面后聚焦（tabindex=-1）用于读屏定位；它不是交互控件，
+     不显示键盘焦点环，避免页面顶部出现一条蓝色大框。 */
+  .pane-head h2:focus, .pane-head h2:focus-visible { outline: none; }
   .input-with-clear { position: relative; display: block; }
   .input-with-clear input { padding-right: 38px; }
   .clear-btn {
@@ -522,21 +536,48 @@
   .coverage-group summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--fg); }
   .coverage-group .chip { margin-left: 6px; }
   .coverage-items { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: var(--fg-secondary); line-height: 1.7; columns: 2; }
-  .onboarding-dialog { width: min(560px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 18px; padding: 0; background: var(--bg-elev); color: var(--fg); box-shadow: 0 24px 70px rgba(0, 0, 0, .28); }
-  .onboarding-dialog::backdrop { background: rgba(0, 0, 0, .45); }
-  .onboarding-form { padding: 22px 24px; }
-  .onboarding-kicker { margin: 0 0 6px; font-size: 12px; color: var(--fg-tertiary); letter-spacing: .04em; }
-  .onboarding-step h3 { margin: 0 0 8px; font-size: 18px; }
-  .onboarding-step p { margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--fg-secondary); }
-  .onboarding-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
+  .onboarding-dialog {
+    width: min(560px, calc(100vw - 32px));
+    border: 1px solid var(--card-border);
+    border-radius: 22px;
+    padding: 0;
+    /* 对话框位于 top layer，不会被自身的 backdrop-filter 模糊；用不透明表面避免底部文字透出。 */
+    background: var(--bg-solid);
+    color: var(--fg);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, .32), 0 2px 8px rgba(0, 0, 0, .12);
+  }
+  .onboarding-dialog::backdrop {
+    background: rgba(22, 22, 26, .34);
+    -webkit-backdrop-filter: blur(8px) saturate(120%);
+    backdrop-filter: blur(8px) saturate(120%);
+  }
+  .onboarding-form { padding: 24px 26px 22px; }
+  .onboarding-kicker {
+    display: inline-flex;
+    align-items: center;
+    margin: 0 0 12px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--fill-soft);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg-secondary);
+    letter-spacing: .02em;
+  }
+  .onboarding-step h3 { margin: 0 0 8px; font-size: 20px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; }
+  .onboarding-step p { margin: 0; font-size: 14px; line-height: 1.65; color: var(--fg-secondary); }
+  .onboarding-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 22px; }
   .onboarding-actions .onboarding-skip { margin-right: auto; }
+  .onboarding-actions button { min-height: 38px; padding-left: 18px; padding-right: 18px; }
   .about-card ul.about-list { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.75; color: var(--fg-secondary); }
   .about-card ul.about-list li { margin-bottom: 2px; }
   .about-card a { color: var(--blue); text-decoration: none; }
   .about-card a:hover { text-decoration: underline; }
 
   @media (max-width: 780px) {
-    body { flex-direction: column; }
+    /* 窄屏改为整页单滚动：顶部横向导航 + 文档流内容，不再同时出现内容区和外层两条滚动条。 */
+    html, body { height: auto; min-height: 100%; overflow: visible; }
+    body { flex-direction: column; min-height: 100vh; }
     .sidebar {
       flex: none;
       width: 100%;
@@ -562,21 +603,36 @@
     }
     .nav::-webkit-scrollbar { display: none; }
     .nav-group { display: none; }
-    .nav-item { white-space: nowrap; padding: 6px 10px; flex: none; }
+    .nav-item { white-space: nowrap; padding: 7px 12px; min-height: 34px; flex: none; }
     .nav-item .nav-icon { display: none; }
     .sidebar-foot { display: none; }
-    .content { height: auto; }
+    .content { height: auto; overflow: visible; }
     .pane { padding: 20px 14px 48px; }
     .pane-head h2 { font-size: 22px; }
     .grid, .grid.form-grid { grid-template-columns: 1fr; gap: 12px; }
-  .proto-row { grid-template-columns: 68px 92px minmax(0, 1fr) 72px; gap: 6px; }
+    .proto-row { grid-template-columns: 68px 92px minmax(0, 1fr) 72px; gap: 6px; }
+  }
+  /* 手机宽度（360–480px）：缩小卡片内边距、保证触控目标 ≥ 40px，长表格横向滚动而不撑破页面。 */
+  @media (max-width: 480px) {
+    .pane { padding: 18px 12px 44px; }
+    .card { padding: 16px 14px; border-radius: 14px; margin-bottom: 12px; }
+    .card h3 { font-size: 15px; }
+    input[type="text"], input[type="search"], input[type="url"], input[type="number"], input[type="password"], select, textarea { font-size: 16px; }
+    button { min-height: 38px; }
+    button.small { min-height: 32px; }
+    .pane-head h2 { font-size: 21px; }
+    .onboarding-dialog { border-radius: 18px; width: calc(100vw - 24px); }
+    .onboarding-form { padding: 20px 18px 18px; }
+    .onboarding-step h3 { font-size: 18px; }
+    .onboarding-actions button { flex: 1 1 auto; }
+    .onboarding-actions .onboarding-skip { margin-right: 0; flex: 1 1 100%; }
   }
 </style>
 </head>
 <body>
   <nav class="sidebar" aria-label="主导航" data-i18n-aria-label="app.navAria">
     <div class="brand">
-      <h1>ZeroOmega</h1>
+      <h1>OmegaGeo</h1>
       <p data-i18n="app.tagline">站点代理 · 位置伪装</p>
     </div>
     <div class="nav" id="nav">
@@ -1117,7 +1173,36 @@
       <!-- W1/B0：自动切换规则集导入 / 导出（Switchy 行格式 / AutoProxy / Omega JSON） -->
       <div class="card" id="switch-ruleset-card">
         <h3 data-i18n="switch.ruleset.title">导入 / 导出规则集</h3>
-        <p class="footnote" data-i18n="switch.ruleset.hint">把 Switchy 行格式、AutoProxy 或 Omega JSON 规则粘贴到下方导入；也可以把当前自动切换情景模式的规则导出为文本，复制或下载保存。</p>
+        <p class="footnote" data-i18n="switch.ruleset.hint">从 https 仓库地址（如 jsDelivr 上的 gfwlist.txt）导入，或把 Switchy 行格式、AutoProxy、Omega JSON 规则粘贴到下方导入；也可以把当前自动切换情景模式的规则导出为文本，复制或下载保存。</p>
+        <!-- t7：从仓库地址（https）导入规则集：GFWList Base64 / AutoProxy / Switchy / Omega JSON。 -->
+        <div class="ruleset-url-block" id="switch-ruleset-url-block">
+          <h4 data-i18n="switch.ruleset.urlTitle">从仓库地址导入</h4>
+          <p class="footnote ruleset-url-lead" data-i18n="switch.ruleset.urlHint">粘贴规则集的 https 直链，自动识别 GFWList Base64、AutoProxy、Switchy 与 Omega JSON。无法表达的远端规则会跳过并在摘要中列出，其余规则照常导入。</p>
+          <label class="field" for="switch-ruleset-url"><span data-i18n="switch.ruleset.urlLabel">规则集地址（仅 https）</span>
+            <input id="switch-ruleset-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://fastly.jsdelivr.net/gh/gfwlist/gfwlist/gfwlist.txt" data-i18n-placeholder="switch.ruleset.urlPlaceholder" aria-describedby="switch-ruleset-url-default">
+          </label>
+          <p class="ruleset-url-default" id="switch-ruleset-url-default"><span data-i18n="switch.ruleset.urlDefaultProfile">当前配置默认代理</span>：<code id="switch-ruleset-url-default-profile">—</code> <span data-i18n="switch.ruleset.urlExceptionNote">AutoProxy 的 @@ 例外规则仍指向当前配置的默认代理。</span></p>
+          <div class="actions">
+            <button id="switch-ruleset-url-import" class="primary" type="button" data-i18n="switch.ruleset.urlImport" aria-busy="false">从地址导入</button>
+            <span id="switch-ruleset-url-msg" class="msg" role="status" aria-live="polite"></span>
+          </div>
+          <div id="switch-ruleset-url-progress" class="ruleset-progress" role="status" aria-live="polite" hidden>
+            <span class="ruleset-spinner" aria-hidden="true"></span>
+            <span id="switch-ruleset-url-progress-text" data-i18n="switch.ruleset.urlLoading">正在从地址下载并解析规则集…</span>
+          </div>
+          <div id="switch-ruleset-url-summary" aria-live="polite" hidden>
+            <p class="ruleset-stats" id="switch-ruleset-url-stats">
+              <span><span data-i18n="switch.ruleset.urlFormat">识别格式</span> <strong id="switch-ruleset-url-format">—</strong></span>
+              <span><span data-i18n="switch.ruleset.urlTotal">规则总数</span> <strong id="switch-ruleset-url-total">0</strong></span>
+              <span><span data-i18n="switch.ruleset.urlAdded">新增</span> <strong id="switch-ruleset-url-added">0</strong></span>
+              <span><span data-i18n="switch.ruleset.urlDuplicates">重复</span> <strong id="switch-ruleset-url-duplicates">0</strong></span>
+              <span><span data-i18n="switch.ruleset.urlSkipped">跳过 / 无法表达</span> <strong id="switch-ruleset-url-skipped">0</strong></span>
+            </p>
+            <p id="switch-ruleset-url-meta" class="footnote" hidden></p>
+            <ul id="switch-ruleset-url-errors" class="ruleset-errors" hidden></ul>
+          </div>
+        </div>
+        <hr class="ruleset-divider">
         <label class="field" for="switch-ruleset-text"><span data-i18n="switch.ruleset.text">规则文本</span>
           <textarea id="switch-ruleset-text" rows="6" spellcheck="false" placeholder="*.example.com proxy&#10;||ads.example.com^" data-i18n-placeholder="switch.ruleset.textPlaceholder"></textarea>
         </label>
@@ -1549,25 +1634,6 @@
           <button id="signals-save" class="primary" type="button" data-i18n="signals.save">保存</button>
         </div>
       </div>
-      <!-- P2-GEO-01：引擎级时区（Chrome debugger / CDP），默认关闭；仅 Chromium 生效 -->
-      <div class="card" id="geo-debugger-card">
-        <h3>引擎级时区（实验）</h3>
-        <div class="switch-rows">
-          <div class="switch-row">
-            <label class="switch">
-              <input type="checkbox" id="geo-debugger-enabled">
-              <span class="track" aria-hidden="true"></span>
-              <span class="switch-text">引擎级时区<span class="switch-sub">通过 Chrome debugger 在引擎层设置每个标签页的时区；仅 Chromium 生效，开启期间浏览器会显示「已开始调试此浏览器」提示。</span></span>
-            </label>
-          </div>
-        </div>
-        <div class="geo-debugger-help" id="geo-debugger-help" role="note" hidden>
-          <span id="geo-debugger-help-text">引擎级时区需要 Chrome 的调试器权限。开启后，浏览器顶部会持续显示「已开始调试此浏览器」提示条；这是浏览器行为，关闭此开关后提示即消失。该功能仅覆盖时区，地理位置、语言与 WebRTC 仍由注入层伪装。</span>
-          <a id="geo-debugger-help-link" href="https://geospoof.com/engine-level-spoofing" target="_blank" rel="noopener noreferrer">了解详情</a>
-          <button id="geo-debugger-help-dismiss" type="button" aria-label="关闭引擎级时区帮助提示">不再提示</button>
-        </div>
-        <p id="geo-debugger-msg" class="msg status-row" role="status" aria-live="polite">引擎级时区未启用（HTTP 时间头与 DNS 层不在范围）</p>
-      </div>
       <!-- P3-GEO-07：Protection Details 覆盖清单（8 组 71 项；由本版本注入层能力表列出） -->
       <div class="card" id="geo-coverage-card">
         <h3>Protection Details · 当前生效的覆盖清单 <span class="chip" id="geo-coverage-count">0 / 71 项</span></h3>
@@ -1699,6 +1765,7 @@
       <div class="card">
         <h3>版本</h3>
         <dl class="kv">
+          <dt>产品名称</dt><dd id="about-brand">OmegaGeo</dd>
           <dt>扩展版本</dt><dd id="about-version">—</dd>
           <dt>配置结构</dt><dd id="about-schema">—</dd>
           <dt>代理实现</dt><dd id="about-impl">—</dd>
@@ -1707,7 +1774,7 @@
       </div>
       <div class="card about-card">
         <h3>许可与上游</h3>
-        <p class="field-note" style="margin-top: 0;">本扩展以 <strong>GPL-3.0</strong> 许可发布。站点代理部分基于 ZeroOmega（SwitchyOmega 的维护分支）二创；位置与时区伪装部分的覆盖范围参考了开源项目 GeoSpoof 的公开行为，并按本仓库架构独立实现。</p>
+        <p class="field-note" style="margin-top: 0;"><strong>OmegaGeo</strong> 是本扩展的名称，以 <strong>GPL-3.0</strong> 许可发布。站点代理部分基于 ZeroOmega（SwitchyOmega 的维护分支）二创；位置与时区伪装部分的覆盖范围参考了开源项目 GeoSpoof 的公开行为，并按本仓库架构独立实现。改名只影响显示名称，内部存储键与配置结构保持不变，升级不会丢失已有配置。</p>
         <ul class="about-list">
           <li>许可证：GNU General Public License v3.0（GPL-3.0），完整条款见扩展源码根目录的 <code>LICENSE</code>。</li>
           <li>ZeroOmega 上游：<a href="https://github.com/zero-peak/ZeroOmega" target="_blank" rel="noopener noreferrer">github.com/zero-peak/ZeroOmega</a>（SwitchyOmega 维护分支）。</li>
@@ -1751,19 +1818,18 @@
       </div>
       <div class="card about-card">
         <h3>能力边界</h3>
-        <p class="field-note" style="margin-top: 0;">以下六条说明本扩展“不做什么”，避免误解：</p>
+        <p class="field-note" style="margin-top: 0;">以下五条说明本扩展“不做什么”，避免误解：</p>
         <ul class="about-list" id="about-boundaries">
           <li>位置与时区伪装只改写已注入页面里可由内容脚本覆盖的 Web API，不会改变真实网络出口 IP；请同时使用代理并核对出口位置。</li>
           <li>浏览器保留页面（如 chrome://、扩展商店、内置 PDF 查看器）无法注入脚本，伪装与站点代理在这些页面不生效。</li>
-          <li>浏览器原生权限、企业策略、系统级定位与系统时钟不受扩展控制，扩展也不能绕过它们；未开启「引擎级时区」时，Web Worker 与网络层看到的是浏览器真实时区。</li>
+          <li>浏览器原生权限、企业策略、系统级定位与系统时钟不受扩展控制，扩展也不能绕过它们；Web Worker 与网络层看到的是浏览器真实时区（本版本不做浏览器引擎级接管）。</li>
           <li>反指纹加固只覆盖本扩展明确列出的 API，不是完整的浏览器沙箱、VPN 或隐私套件，不能防止所有指纹识别。</li>
-          <li><code>debugger</code> 为清单声明的必需权限，但只在「位置与时区 → 引擎级时区（Chrome debugger）」开启后才会附加到标签页，用于 Emulation.setTimezoneOverride；开启期间浏览器顶部会显示「已开始调试此浏览器」提示条，关闭即解除。<code>webNavigation</code> 与 <code>idle</code> 为可选权限，仅在授予后分别用于早期时区挂接与 VPN 同步的活动触发。</li>
           <li>WebRTC 隐私策略（默认关闭）可限制为仅中继（需可用 TURN 服务器，否则 WebRTC 不可用）、禁用非代理 UDP 或停用 PeerConnection；它只改写浏览器策略与暴露地址，不保证覆盖所有版本与网络环境。</li>
         </ul>
       </div>
       <div class="card about-card">
         <h3>已知限制</h3>
-        <p class="field-note" style="margin-top: 0;">以下是当前版本明确的 17 项限制，未列出的组合行为可能随浏览器版本变化：</p>
+        <p class="field-note" style="margin-top: 0;">以下是当前版本明确的 16 项限制：</p>
         <ol class="about-list" id="about-limitations">
           <li>chrome://、扩展商店等浏览器保留页面无法注入，位置伪装不生效。</li>
           <li>Chrome 已移除代理设置中的 FTP 协议支持，界面里的 FTP 分支仅为兼容旧配置保留，实际不生效；FTP 分支凭据同样不再被 Chrome 使用。</li>
@@ -1772,14 +1838,13 @@
           <li>PAC 脚本地址需自行托管且可被浏览器访问，离线或地址不可达时可能无法生效；编辑已有 PAC 情景模式可改地址与脚本，但远程脚本下载失败时保留旧副本。</li>
           <li>已有非默认颜色的情景模式无法通过界面清回“无颜色”，选择默认色会保留原有颜色；虚拟代理未设颜色时界面显示继承目标色，但不会把继承色写回自身。</li>
           <li>历史配置中仅有按协议分设、没有主端点地址的固定代理，在界面保存时会补写主端点。</li>
-          <li>时区伪装默认按 IANA 时区名与 Intl 改写页面内 Date / Intl 的显示与格式化；未开启引擎级时区时，网络层（HTTP Date 头、Cookie 过期时间）以及未经中继的 Worker 脚本仍使用浏览器真实时区。</li>
-          <li>「引擎级时区」依赖 Chrome debugger 权限与 CDP Emulation.setTimezoneOverride，只覆盖时区；附加调试器期间浏览器顶部会持续显示调试提示条，且无法附加到已被其他调试器占用的标签页（此时回退到注入层时区）。</li>
+          <li>时区伪装仅按 IANA 时区名改写页面内 Date / Intl 的显示与格式化；网络层（HTTP Date 头、Cookie 过期时间）以及未经中继的 Worker 脚本仍使用浏览器真实时区。本版本不做浏览器引擎级时区接管，以免出现调试提示条。</li>
           <li>语言伪装的 <code>match</code> 模式按伪时区推导页面内 <code>navigator.language</code> 与 Intl；只有 <code>custom</code> 模式才通过 declarativeNetRequest 规则改写 Accept-Language 请求头，<code>match</code> 模式下逐站点请求头改写不在 DNR 能力内。</li>
           <li>Accept-Language 请求头改写只作用于本扩展声明可拦截的请求类型与 http/https 站点；已打开页面需刷新后页面内 JS 语言值才更新。</li>
           <li>每站点位置按最具体的站点模式匹配（<code>=host</code> 优先于域名与通配符），不区分同一站点内不同路径；子框架由内容脚本按顶层站点配置统一下发。</li>
           <li>位置随机化只在节拍到点（每次会话 / 每小时 / 每天）或重新保存配置时换点；页面初次注入后坐标在节拍内保持稳定，不会每秒抖动，已打开的标签页依赖后台广播刷新。</li>
           <li>精度随机化与 WebRTC 策略属于降低指纹熵的措施，不是匿名保证；WebRTC 设为「仅中继」且没有可用 TURN 服务器时，WebRTC 将不可用。</li>
-          <li>URL Worker 伪装依赖在 Worker 创建时同步拉取源码并包装；开启引擎级时区后由浏览器进程统一时区，未开启时跨域或动态生成的 Worker 可能回退到原生实现并读到真实时区。</li>
+          <li>URL Worker 伪装依赖在 Worker 创建时同步拉取源码并包装；跨域或动态生成的 Worker 可能回退到原生实现并读到真实时区（本版本不做浏览器引擎级接管）。</li>
           <li>站点组（<code>geosite:</code>）与外链列表（<code>list:https://…</code>）需要联网按需下载；离线或上游不可达时使用旧副本，首次使用则无法匹配并保持原行为。<code>geosite:</code> 组名在本地目录不存在时界面会给出警告。</li>
           <li>配置同步（Gist / WebDAV / 内置 storage.sync）需要你自备凭据或登录浏览器账号；内置 storage.sync 仍通过 Gist 后端传输，仅额外用浏览器账号同步连接配置，离线或冲突时保留本机配置。调试日志只保存在本机，不自动上传、不自动轮转。</li>
         </ol>

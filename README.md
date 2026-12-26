@@ -1,8 +1,10 @@
-# ZeroOmega 站点代理 + 位置伪装（Firefox / Chrome 二创）
+# OmegaGeo 站点代理 + 位置伪装（Firefox / Chrome 二创）
 
-在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的浏览器扩展：为指定网站及其子链接单独选择代理，并把地理位置、时区、语言等信号对齐到同一地区。原本分属两个插件的功能已合并为一个。
+**OmegaGeo** 是在 [ZeroOmega](https://github.com/zero-peak/ZeroOmega)（SwitchyOmega 的维护分支）基础上二创的浏览器扩展：为指定网站及其子链接单独选择代理，并把地理位置、时区、语言等信号对齐到同一地区。原本分属两个插件的功能已合并为一个。
 
 本仓库：<https://github.com/Blackcat-guo/ZeroOmega>
+
+> 品牌说明：扩展显示名、弹窗 / 选项页标题与关于页统一为 **OmegaGeo**；内部命名空间（`OmegaTarget` / `OmegaPac`）、存储键（`omega.*`）与构建产物文件名保持不变，升级不会丢失已有配置。上游 ZeroOmega / SwitchyOmega 的 GPL 版权与出处说明保留在「关于 → 许可与上游」及文末「与上游的关系」中。
 
 ## 功能
 
@@ -19,12 +21,13 @@
   - 填写「子路径」：只对 `example.com/news/*` 这类路径生效，`*` 匹配任意段；子域名与子路径可以组合。
 - **子资源继承代理（可开关）**：访问已命中白名单的网站时，其引用的第三方脚本、样式、图片等子资源自动沿用该页面命中的代理；关闭后子资源按自身域名重新匹配规则。每条规则还可单独设 `subresource: false` 退出继承。
 - **优先级**：站点白名单 > 原有 SwitchProfile 规则 > 全局代理。命中白名单的请求不会被其他规则覆盖。
-- **自动切换（SwitchProfile）**：选项页可查看 / 添加 / 删除 SwitchProfile 的条件规则（域名通配符、URL 通配符、域名正则、URL 正则、关键字、Bypass、IP/CIDR、域名层数、星期、时间段），并可设置默认代理。规则集可整批导入 / 导出：支持 Switchy 行格式（`条件类型 模式 目标代理`）、AutoProxy 与 Omega JSON；导入时校验目标代理存在性，可选严格整批原子拒绝或跳过无效行并报告。
+- **自动切换（SwitchProfile）**：选项页可查看 / 添加 / 删除 SwitchProfile 的条件规则（域名通配符、URL 通配符、域名正则、URL 正则、关键字、Bypass、IP/CIDR、域名层数、星期、时间段），并可设置默认代理。规则集可整批导入 / 导出：支持 Switchy 行格式（`条件类型 模式 目标代理`）、AutoProxy 与 Omega JSON；导入时校验目标代理存在性，可选严格整批原子拒绝或跳过无效行并报告。也可在「自动切换 → 规则集地址（仅 https）」从仓库 URL 直接导入（例如 `https://fastly.jsdelivr.net/gh/gfwlist/gfwlist/gfwlist.txt`）：只接受 https、不携带凭据、最多 5 次重定向、15 秒超时、10 MiB 上限，自动识别 GFWList（Base64）/ AutoProxy / Switchy / Omega JSON；`@@` 例外规则写入默认/例外目标，无法表达的规则逐行报告。跨源重定向若浏览器隐藏了 Location，会返回 `REDIRECT_ERROR` 并提示改用最终直链。
 - **常规设置**：启动时使用的代理、切换代理后刷新当前页、图标角标显示代理名、启用快捷切换（`-enableQuickSwitch`）、在图标菜单显示检查项（`-showInspectMenu`）、新条件添加到底部（`-addConditionsToBottom`）、自定义 CSS 等。
 - **加规则不打断全局**：全新安装默认 `system` 时加第一条站点规则，自动把全局切到 `direct`（不是切到规则的目标代理——那会把所有流量都送进同一代理）；只有命中规则的站点走代理，其余直连。
-- **运行时性能**：白名单匹配结果带容量上限（2048）的 LRU 决策缓存，配置变更或开关切换时自动失效，避免每个请求重复遍历规则与正则。已移除 25 秒 keepAlive 定时器（不再定期唤醒 Service Worker）；内容脚本直接读 `chrome.storage.local`，不再每个页面发消息。
+- **运行时性能**：白名单匹配结果带容量上限（2048）的 LRU 决策缓存，配置变更或开关切换时自动失效，避免每个请求重复遍历规则与正则。已移除 25 秒 keepAlive 定时器（不再定期唤醒 Service Worker）；内容脚本直接读 `chrome.storage.local`，不再每个页面发消息。网络监控的 1 秒轮询改为仅在有挂起请求时续约的一次性 `setTimeout` 链；位置伪装关闭时内容脚本不注入 `page.js`/`worker-relay.js`、不 patch Worker/URL，也不发额外消息；配置广播去重，冷启动且从未激活过时跳过全标签广播。真实 Chrome 159 headless 实测（冷启/页面 5 次采样中位数）：Service Worker 冷启 `tabs.sendMessage` 6→0、`tabs.query` 4→2、`storage.local.get` 3→1、`storage.session.get` 2→3（读取会话内激活标记）、收到 `geoSpoofTopUrl` 6→0；位置伪装关闭时 7 帧的 relay 注入 7→0、Worker patch 7→0；慢请求完成后 `activeIntervals` 1→0、`intervalTicks` 9→0、`pendingTimeouts` 0。冷启 wake round-trip 164.1→175.6 ms、zeroBackground mark 49.2→56.0 ms 两组样本区间重叠，不宣称冷启延迟改善；堆内存约 5.07 MB 持平。复现：`node tools/e2e/perf-bench.js`；报告见 `docs/audit/v2-perf.md`。
 - **更多代理类型**：PAC 脚本 / PAC URL 代理（选项页编辑，校验 http(s)、拒绝 `file://`；可下载 `.pac` 文件，勾选「压缩」生成紧凑脚本，文件名 `OmegaProfile_<名称>.pac`）、规则列表代理（Switchy / AutoProxy / Omega 三种格式，可填订阅源 URL、自定义请求头、匹配/默认代理与下载周期，支持手动「立即更新」）、虚拟代理等上游 profile 类型。
 - **网络监控与临时规则**：弹窗可进入网络监控页（按标签页查看命中代理的请求，开关 `-monitorWebRequests`）：11 列（序号、时间、状态、状态码、类型、方法、域名、地址、远端 IP、大小、缓存、情景模式），支持按时间/状态码/大小表头排序、按文本/状态码/类型/方法/缓存/情景模式/域名/IP 过滤、URL 复制与 17 字段详情，并可从详情或请求错误提示里一键「加为规则」。临时规则页支持条件类型与模式、一次性增删与「清空全部」。
+- **失败资源提示口径（v2 修复）**：弹窗的网络错误提示与工具栏角标只统计真实失败的外部资源（连接被拒、连接重置、DNS 失败、跨域被站点拒绝等）。超过 5 秒仍未收到响应头的请求只标为「慢」而不计入失败；已取消 / 中止（`net::ERR_ABORTED`）的请求会收尾为「已取消」并清掉进行中计数，不再永久停在「开始」或「超时」；真实失败若随后收到响应（如错误→完成）也会回滚错误计数，汇总项归零即移除。被页面策略或调试拦截挡下的请求不计入。提示文案改为「$COUNT$ 个外部资源加载失败 / 部分外部资源未成功加载」，并说明常见原因（资源服务器不可达、网络或广告拦截、跨域被站点拒绝），同时明确站点代理与扩展本身没有失效、也没有拦截这些请求，页面正常时可忽略。
 - **同步与备份**：备份页支持 Gist / WebDAV / 内置 `storage.sync` 三后端推送、拉取、冲突强制覆盖与重置；同步状态四态（pristine / sync / conflict / disabled）。错误按 401/403（凭据无效或无权限）、404（资源不存在：Gist ID/文件）、冲突、网络不可达分类显示。内置 `storage.sync` 分支发送 `syncBackendType: 'builtin'` + `useBuiltInSync: true`，但底层仍由 Gist 后端传输，实际可用需填写 Gist ID 与 Token（界面会保留这两个字段）。另支持**在线恢复**：填 http/https 备份地址，10 秒超时下载并校验 JSON，成功前不改动本机配置；以及 PAC 导出/下载。
 - **弹窗**：查看当前页命中结果、快捷切换器（常用情景模式，可键盘操作）、添加站点规则、切换全局代理、进入各子页；支持键盘快捷键与快捷键帮助对话框、请求错误批量添加规则、外部（其他扩展管理的）情景模式保存；固定 368 px 宽，不塌陷。弹窗、网络监控页、临时规则页均已接入自托管 i18n。
 
@@ -40,12 +43,12 @@
 - **精度与随机化**：选项页「精度与随机化」卡片提供三组控件——位置精度 `off / 100m / 200m / 500m / 1km / 2km / 5km / 10km`（写入 `locationPrecision`，近似时按半径在圆盘内确定性均匀偏移）；换点节拍 `never / session / hour / day`（`precisionCadence`，只注册一次性 `chrome.alarms`，无常驻定时器）；上报精度 `auto / fixed / range`（`accuracySetting`：自动按位置与设备类型推断，或固定 1–10000 米，或给出最小/最大范围）。主位置与每站点位置的默认 accuracy 统一为 45 米。摘要行实时显示当前选择。配置变化后后台 `GeoSpoofFanout` 向已打开的标签页广播热更新（无需重装扩展；页面内已经执行过的早期脚本仍需刷新才重新注入）。
 - **每站点位置可视化编辑器**：城市搜索（Nominatim，按需启用）、收藏（最多 50）、每行来源与状态、筛选（全部/生效中/部分生效/未使用）、8 个结构化错误码与告警条；站点组目录由后台按需下载并缓存（`chrome.alarms` 每周刷新，失败保留旧副本）；外链 `list:https://…` 列表同样按需下载并缓存（24 小时 TTL、失败保留旧副本并冷却 5 分钟）。
 - **VPN 同步（可选）**：检测出口 IP 与归属地后自动写入位置（4 个 IP echo 顺序 failover、4 个 geo 服务、三层缓存、九步闸门），需授予可选权限 `idle`；关闭即清缓存。所有可能外发的端点在「关于 → 外发请求清单」逐项列明当前状态（按需启用 / 默认关闭 / 未使用），包括 `cdn.geospoof.com/geo-tz/` 当前**未使用**（时区由内置 IANA 表与 Intl 解析，不请求该域）。
-- **引擎级时区（实验，Chrome）**：通过 `debugger` 权限给标签页下发 `Emulation.setTimezoneOverride`，让引擎层时区也一致；只覆盖时区，位置与语言仍由注入层负责。开启期间浏览器顶部会显示调试提示条。
+- **时区伪装（注入层）**：改写页面内 `Date` / `Intl` / `Intl.DateTimeFormat().resolvedOptions().timeZone` 与 Worker（经中继）的时区表现；不申请 `debugger` 权限、不附加调试器，因此不会出现 Chrome「已开始调试此浏览器」提示条。HTTP 时间头、Cookie 过期时间与浏览器进程层时区不在范围。
 - **界面语言**：随包提供 `简体中文 (zh_CN)` 与 `English (en)` 两套完整词典；`uiLanguage` 可选跟随浏览器 / 简体中文 / English，中文各变体（zh-TW、zh-HK、zh-Hant 等）统一归到 `zh_CN`，其他无字典语言回退到中文。选项页、弹窗、网络监控页、临时规则页共用同一词典；动态生成的部分提示仍为中文（已知限制）。
 
 ### 其他
 
-- **苹果风格界面**：毛玻璃、圆角卡片、iOS 开关、分段控件、系统字体与深浅色自适应。
+- **苹果风格界面（v2 打磨）**：圆角卡片、iOS 开关、分段控件、系统字体与深浅色自适应；内容卡片、输入框与引导弹窗使用不透明实色表面（避免滚动时下层文字透出），引导弹窗为 22 px 圆角 + 8 px 背景模糊；桌面端只有右侧内容区单滚动（无外层第二条滚动条），面板标题保留读屏聚焦但不再出现蓝色大焦点框；≤480 px 手机断点下整页单滚动、表单 16 px 防缩放、触控目标 ≥38/32 px 且无横向溢出；弹窗固定 368 px 宽，页头、卡片与输入框实色分隔，页脚保留玻璃质感并在主体内部滚动时固定可见。
 - **导入 / 导出**：全部配置（代理、站点规则、位置与信号伪装）可导出为 JSON，也可粘贴导入；重复与无效项自动跳过。
 - **规则搜索**：按站点、代理或子路径即时过滤规则表。
 
@@ -81,10 +84,9 @@ npm run build:chrome
 npm run e2e:chrome   # 16 项检查：PAC 写入、命中走代理、非命中直连、子域名、规则热更新、总开关
 npm run e2e:setup    # 13 项检查：全新安装 → 界面填代理 → 选全局代理 → 加规则 → 真实分流
 npm run e2e:fresh    # 5 项检查：全新安装只加一条规则即可走代理，未命中站点保持直连
-npm run e2e:spoof    # 15 项检查：侧栏导航、时区/语言/Geolocation/权限/反指纹、Accept-Language、弹窗宽度
+npm run e2e:spoof    # 20 项检查：侧栏导航、时区/语言/Geolocation/权限/反指纹、Accept-Language、弹窗宽度、引导弹窗与单滚动布局
 npm run e2e:geosites # 8 项检查：每站点位置、allowlist / denylist 作用范围
 npm run e2e:langmap  # 11 项检查：语言 match 模式，两站点按各自时区得到 ja-JP / fr-FR，off 与 custom 不回归
-npm run e2e:debugger # 5 项检查：引擎级时区（debugger 权限 / 授权降级）
 npm run e2e:precision # 6 项检查：精度与位置随机化（同种子同结果、均匀性）
 npm run e2e:badge    # 15 项检查：工具栏角标状态机（代理异常 / 检查菜单 / 命中结果 / 错误计数 / 颜色）
 npm run e2e:rulelist # 20 项检查：选项页真实点击——新建代理 proxyDNS、__ 保留名拒绝、常规开关、精度卡片回读、非法语言拒绝、关于页外发清单/边界计数、删除代理
@@ -106,7 +108,7 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 
 ### Firefox for Android
 
-- ZeroOmega 3.5.2 在 AMO 上标记为兼容 Firefox for Android 120+。Android 端支持 `browser.proxy.onRequest`，但不支持 `browser.proxy.settings`（调用会抛异常），因此扩展会自动回退到 `ListenerProxyImpl`。
+- 上游 ZeroOmega 3.5.2 在 AMO 上标记为兼容 Firefox for Android 120+。Android 端支持 `browser.proxy.onRequest`，但不支持 `browser.proxy.settings`（调用会抛异常），因此扩展会自动回退到 `ListenerProxyImpl`。
 - 本二创已把站点代理白名单同时接入 `FirefoxProxyImpl`（桌面）与 `ListenerProxyImpl`（Android 实际使用的实现），两端分流行为一致。
 - 手机版 Firefox 无法通过 `about:debugging` 临时载入：稳定版只允许安装 AMO 签名的扩展。要在手机上使用，需要先把本扩展提交 AMO 签名（unlisted 渠道即可），再在 Firefox for Android 的扩展页安装；开发调试可用 `web-ext run --target=firefox-android`（需 adb 与 Nightly/调试版）。
 
@@ -126,8 +128,8 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 - 桌面 Chrome / Chromium：按上面步骤加载 `dist-chrome/`。
 - 手机端：Chrome for Android 官方版目前不提供扩展安装入口；`com.chrome.dev`（Chrome Dev）是否可用取决于该版本是否开启扩展支持。若设置或 `chrome://extensions` 出现扩展入口，可把 `dist-chrome/` 目录导入；若没有入口，需要换用支持 Chrome 扩展的 Chromium 分支（如 Kiwi、Edge Canary 等）。
 - Chrome 版站点规则写入 `chrome.proxy.settings` 的 PAC：命中站点走规则指定的 profile，其他站点回退全局代理。由于 Chrome 没有 `proxy.onRequest`，第三方子资源继承不会像 Firefox 那样逐请求生效；需要覆盖第三方资源域名时请把对应域名也加入站点规则。
-- 权限：`proxy`、`tabs`、`alarms`、`storage`、`unlimitedStorage`、`webRequest`、`contextMenus`、`webRequestAuthProvider`、`declarativeNetRequest`（改写 `Accept-Language`）、`debugger`（引擎级时区，实验，默认关闭，可在 `chrome://extensions` 本扩展详情里撤销）、`privacy`（WebRTC 网络层策略 `chrome.privacy.network.webRTCIPHandlingPolicy`，仅在开启「限制 WebRTC」时写入 `disable_non_proxied_udp`，关闭即清除）；可选权限 `webNavigation`、`idle`（VPN 同步的活动触发，未授权时降级）。不使用任何常驻 `setInterval`，仅用 `chrome.alarms` 做站点组每周刷新与一次性的精度换点（`web_request_monitor.coffee` 的 1 秒 `setInterval` 只在用户打开网络监控时运行，关闭即停止）。
-- **从旧版升级**：`debugger` 与 `privacy` 是必需权限，Chrome 在扩展更新后可能提示新增权限并要求确认/重新启用；这是浏览器对新增必需权限的标准行为，确认后即可继续使用。若不想授予 `privacy`，可自行从 manifest 移除该项（WebRTC 网络层策略会静默降级，注入层限制仍可用）。
+- 权限：`proxy`、`tabs`、`alarms`、`storage`、`unlimitedStorage`、`webRequest`、`contextMenus`、`webRequestAuthProvider`、`declarativeNetRequest`（改写 `Accept-Language`）、`privacy`（WebRTC 网络层策略 `chrome.privacy.network.webRTCIPHandlingPolicy`，仅在开启「限制 WebRTC」时写入 `disable_non_proxied_udp`，关闭即清除）；可选权限仅 `idle`（VPN 同步的活动触发，未授权时降级）。**不申请 `debugger` 与 `webNavigation`**，不会附加调试器或显示调试提示条。不使用任何常驻 `setInterval`：网络监控改为只在有挂起请求时续约的一次性 `setTimeout` 链，队列清空即停；其余周期/延时任务仅用 `chrome.alarms`（站点组每周刷新、一次性的精度换点）。
+- **从旧版升级**：旧版曾声明 `debugger` 权限并可选申请 `webNavigation`；本版已全部移除，可在扩展详情页确认权限列表不再包含调试器，也不会再出现 Chrome「已开始调试此浏览器」提示条。旧版开启过「引擎级时区（实验）」的配置升级后该能力不再存在、不再生效，时区伪装自动仅走注入层（页面内 `Date`/`Intl` 与经中继的 Worker；HTTP 时间头、Cookie 过期时间与浏览器进程层时区为真实值），无需手动迁移，存储键与既有配置保持不变。`privacy` 为必需权限，Chrome 更新后可能提示确认；若不想授予，可自行从 manifest 移除该项（WebRTC 网络层策略会静默降级，注入层限制仍可用）。
 - Chrome 的 PAC 是**静态写入**的，没有逐请求回调，因此实现上有两处必须特别注意（已修复并有回归测试）：
   - 当站点白名单有效时，即使当前 profile 是 `DirectProfile` 或 `FixedProfile`，也必须改走 `pac_script` 模式。直接下发 `mode: 'direct'` / `mode: 'fixed_servers'` 会让规则被静默忽略——这两种模式只能表达「全部直连 / 全部走代理」，无法按站点分流。
   - `siteProxyRules` / `siteProxyEnabled` / `siteProxySubresourceEnabled` 不是 profile key，改动它们不会触发上游 `_setOptions` 的 profile 变更逻辑。已显式监听这三个 key，变化后重新下发 PAC，否则新增规则要等切换 profile 才生效。
@@ -171,7 +173,7 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
 
 ## 与上游的关系
 
-- 上游项目：https://github.com/zero-peak/ZeroOmega
+- 上游项目：https://github.com/zero-peak/ZeroOmega （本项目 **OmegaGeo** 为其 GPL-3.0 二创，产品名称与上游区分，版权与出处归上游作者所有）
 - 本项目保留上游源码结构、构建方式与 GPL-3.0 许可；新增/修改的部分包括：
   - `OmegaPac.SiteProxy` 匹配引擎。
   - `siteProxyRules` 持久化与 CRUD API（schemaVersion 3）。
@@ -182,9 +184,10 @@ npm run e2e:popup    # 校验规则较多时弹窗主体内部滚动、页脚固
   - 选项页规则搜索、全量配置导入导出与左侧导航布局。
   - 自包含弹窗/选项页与 PO→messages.json 本地化转换。
   - jsdom UI 测试、构建校验与可复现的构建依赖。
-  - 位置伪装（GeoSpoof 行为对齐的独立实现）：Geolocation / Date / Intl / 语言 / Worker / WebRTC / 反指纹 / DOM 插入时间、每站点位置、精度与随机化、站点组与 list 链接、城市搜索、VPN 同步、引擎级时区（debugger）。
+  - 位置伪装（GeoSpoof 行为对齐的独立实现）：Geolocation / Date / Intl / 语言 / Worker / WebRTC / 反指纹 / DOM 插入时间、每站点位置、精度与随机化、站点组与 list 链接、城市搜索、VPN 同步（注入层时区；不接管浏览器调试器）。
   - 剩余差距收口批次：自动切换规则集导入导出、按协议凭据与删除引用保护/取代、PAC 下载与在线恢复、同步 builtin 参数与错误分类、精度卡片与 accuracy 三态、令牌与语言校验、网络监控 11 列与临时规则增强、弹窗快捷切换/快捷键/请求错误批量加规则、GeoSpoof 热更新广播、自托管 i18n（zh_CN / en，四个页面接入）。
+  - v2 打磨批次：统一品牌 **OmegaGeo**（保留上游 GPL 版权与内部键）；规则集支持仓库 https URL 导入（GFWList/AutoProxy/Switchy/Omega，逐行报告与结构化错误码）；修复 6 条控制台报错；彻底移除 `chrome.debugger` 与调试提示条；「加载失败的资源列表」不再把慢请求/已取消请求误报为失败，真实网络错误才计数；网络监控轮询/内容脚本按需注入/后台广播去重等性能优化；苹果风界面打磨（不透明卡片与引导弹窗、单滚动条与无焦点大框、手机断点、弹窗实色分隔）。
 
 ## 许可
 
-上游 ZeroOmega 采用 GPL-3.0。本二创同样以 GPL-3.0 发布，见 `LICENSE`。
+上游 ZeroOmega 采用 GPL-3.0。本项目 **OmegaGeo** 作为其二创同样以 GPL-3.0 发布，见 `LICENSE`。
